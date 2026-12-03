@@ -9,7 +9,7 @@ tags: [risc-v, machine-code, demoscene, lora, gguf]
 
 A Qwen3.5-0.8B fine-tune that boots an empty RISC-V machine and draws on it by writing machine code
 directly into the machine's memory from a middle layer of the network. Code, runner and training
-scripts: to be published (link will be added here).
+scripts: https://github.com/mfrederico/demoscene-machine
 
 **This model does nothing useful in stock llama.cpp or transformers.** Its output that matters is not
 text: a write head on decoder layer 12 emits 32-bit instruction words, and the custom runner in the
