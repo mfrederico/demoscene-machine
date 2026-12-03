@@ -11,7 +11,7 @@ did that crash?) back into the same layer.
 ![A demo written by the 0.8B model](docs/demo.gif)
 
 *One run of the 0.8B model on an empty machine (`--seed 4`), sampled from the machine's screen memory
-at 5 frames per second; the machine itself runs at 60-70. The first two seconds are the black screen
+at 5 frames per second; the machine itself runs at 60-70. The first few seconds are the black screen
 at the end of the boot. Recorded with `tools/record_gif.sh`.*
 
 This is an experiment, not a product. See [Status](#status) for what does and does not work.
