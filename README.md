@@ -51,7 +51,77 @@ https://huggingface.co/mfrederico/bincode-bare-small into `models/` (the GGUF) a
 `models/bincode-bare-small/` (`head.bin`, `head.json`, `read.bin`, `prompt.txt`); see `docs/MODEL_CARD.md`.
 ("bincode" was the working name of the project, and is still the name of the runner and the model.)
 
-## How it works
+## What "from the middle layer" means
+
+A language model normally works like this: tokens go in at the bottom, pass through a stack of
+layers, and the top of the stack is turned into a probability for every word in the vocabulary. One
+word is picked, appended, and the whole thing runs again. Everything the model does to the outside
+world has to squeeze through that last step and come out as text, which some other program then
+reads and acts on.
+
+This project takes the output somewhere else. The numbers below are for the 0.8B model.
+
+```
+ token ids
+     |
+ [ embedding ]              each token becomes a vector of 1024 numbers
+     |
+ [ blocks 0..12 ]           13 of the 24 transformer blocks
+     |
+     +--> WRITE HEAD ------> 32-bit word ------> RAM of the RISC-V machine
+     |    (one small linear layer)
+     |
+     +<-- READ HEAD <------- machine state / fault report
+     |    (added to the vector)
+     |
+ [ blocks 13..23 ]          the remaining 11 blocks
+     |
+ [ vocabulary layer ]       picks the next token of the listing
+     |
+ next token                 goes back in at the top; never sent to the machine
+```
+
+**Where it happens.** The tap is on the output of block 12, half way up the stack (block 16 of 32
+in the 4B model). At that point the model has not chosen a word yet. What exists is a vector of
+1024 numbers for the current position: the model's working state.
+
+**The write head.** One normalisation and one linear layer (1024 -> 425 numbers) reads that vector.
+Its 425 outputs are not word probabilities. They are:
+
+| Outputs | Meaning |
+|---|---|
+| 1 | fire or stay quiet at this position |
+| 16 | which operation (write an instruction word, write data, run a page, probe, check, wait, end, ...) |
+| 256 | which register or slot |
+| 4 x 3 x 10 | four small decimal numbers, digit by digit |
+| 32 | the bits of a machine word, one output per bit |
+
+When the fire output is on, the runner thresholds the 32 bit outputs, and the result is a RISC-V
+instruction such as `0xf7491ae3`. It is copied into the guest's memory at the next free address.
+No tokenizer, no parser and no assembler is involved: the instruction never exists as characters.
+The 0.8B model's head is about 440,000 numbers; the model itself is 800 million.
+
+**The read head.** The other direction uses the same spot. When the model probes the machine or
+checks a routine, the answer (empty / running / crashed, or which instruction faulted and how) is
+turned into a 1024-number vector by a small two-layer network and added to the block 12 output.
+Blocks 13 to 23 then continue with that information already in the state. The model is not shown the
+answer as text and does not read it back as tokens.
+
+**It all happens inside one forward pass.** In the C++ runner this is a callback that llama.cpp
+calls while it is still computing the layers. A `WAIT` blocks inside that callback: the forward pass
+is paused, half finished, while the machine draws frames.
+
+**What the text is, then.** The upper half of the model still runs and still picks a next token, so
+a listing appears on the terminal (`8c: bne s1, s10, -0x8c`). Nothing reads it. If you deleted the
+screen output the machine would behave identically. The text is there because the model is an
+autoregressive language model: it needs its own previous tokens fed back in to know where it is in
+the program. It is the model's scratchpad, not its output. You can check this in a run with
+`--out PREFIX`, which saves the listing and the fired words separately. They usually agree, and when
+they do not, the machine executes the fired words, not the listing.
+
+Removing the listing as well, so that the model's only product is machine words, is not done yet.
+
+## Pieces
 
 | Piece | Where | What it does |
 |---|---|---|
