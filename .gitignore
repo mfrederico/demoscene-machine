@@ -1,0 +1,16 @@
+.venv/
+__pycache__/
+*.o
+*.elf
+*.log
+models/
+third_party/
+train/ckpt*/
+port/build/
+chipset/out/
+runner/bincode_run
+bench/out/
+.claude/
+bench/multilane_bench
+bench/batch_bench
+bench/mailbox_bench

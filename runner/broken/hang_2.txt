@@ -1,0 +1,17 @@
+# instruction 0: .word 0x0000006f   (was: slli t0, a0, 0x2)
+CODE 0
+.word 0x0000006f
+addi t1, a1, 0xf9c
+srli t1, t1, 0x2
+add t0, t0, t1
+add t1, a0, a2
+slli t2, a2, 0x0
+sub t1, t1, t2
+add t2, a1, a2
+add t1, t1, t2
+or t0, t0, t1
+slli t1, a2, 0x1
+add t0, t0, t1
+andi a0, t0, 0xff
+ret
+RUN 0

@@ -1,0 +1,19 @@
+# instruction 2: .word 0xab6fe77f   (was: mul t0, t0, t1)
+CODE 0
+add t0, a1, a2
+add t1, a0, a2
+.word 0xab6fe77f
+srli t0, t0, 0x6
+andi t0, t0, 0xff
+add t0, t0, a3
+lbu t0, 0x0(t0)
+addi t1, a1, 0xf9c
+addi t2, a1, 0xf9c
+xor t1, t1, t2
+slli t2, a0, 0x0
+sub t1, t1, t2
+mul t0, t0, t1
+srli t0, t0, 0x8
+andi a0, t0, 0xff
+ret
+RUN 0

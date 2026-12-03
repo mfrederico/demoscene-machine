@@ -1,0 +1,24 @@
+CODE 0
+addi t0, a0, 0xf60
+mul t0, t0, t0
+addi t1, a1, 0xf9c
+mul t1, t1, t1
+add t0, t0, t1
+srli t0, t0, 0x8
+add t1, a1, a2
+andi t1, t1, 0xff
+add t1, t1, a3
+lbu t1, 0x0(t1)
+slli t2, a1, 0x2
+addi t3, a0, 0xf60
+mul t3, t3, t3
+addi t4, a1, 0xf9c
+mul t4, t4, t4
+add t3, t3, t4
+srli t3, t3, 0x5
+and t2, t2, t3
+sub t1, t1, t2
+add t0, t0, t1
+andi a0, t0, 0xff
+ret
+RUN 0

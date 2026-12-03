@@ -1,0 +1,20 @@
+# instruction 4: add t1, t1, zero   (was: add t1, t1, a3)
+# instruction 6: .word 0x62aa087f   (was: slli t2, a2, 0x2)
+CODE 0
+slli t0, a0, 0x2
+srli t0, t0, 0x3
+add t1, a1, a2
+andi t1, t1, 0xff
+add t1, t1, zero
+lbu t1, 0x0(t1)
+.word 0x62aa087f
+sub t1, t1, t2
+slli t2, a0, 0x2
+add t3, a0, a2
+and t2, t2, t3
+mul t1, t1, t2
+srli t1, t1, 0x8
+or t0, t0, t1
+andi a0, t0, 0xff
+ret
+RUN 0
