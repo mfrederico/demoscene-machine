@@ -186,13 +186,13 @@ def main():
         # the model writes PROBE itself: the answer is injected only at a token it generates
         head = eps.prompt + tok("; NEON DRIFT\n", add_special_tokens=False)["input_ids"]
         said = []
-        for st, want in ((bl.EMPTY, "DATA"), (bl.RUNNING, "WAIT"), (bl.CRASHED, "DATA")):
+        for st, want in ((bl.EMPTY, "0"), (bl.RUNNING, "8"), (bl.CRASHED, "0")):   # boot data first, or straight to the tune
             hook.start(st)
             y = model.generate(input_ids=torch.tensor([head], device=device), max_new_tokens=10, do_sample=False,
                                pad_token_id=eps.pad)
             out = tok.decode(y[0, len(head):]).split()
             said.append(" ".join(out[:3]))
-            dec += out[:2] == ["PROBE", want]
+            dec += out[:3] == ["PROBE", "DATA", want]
         print(f"      probe -> {said}", flush=True)
         hook.mode = "train"
         model.train()

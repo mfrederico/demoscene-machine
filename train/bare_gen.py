@@ -35,6 +35,54 @@ bswap = lambda v: int.from_bytes(v.to_bytes(4, "little"), "big")
 CFG = [0, bswap(bl.FB), 0x58523234, 0, bswap(bl.W), bswap(bl.H), bswap(bl.W * 4)]
 DMA = [0, bswap(28), 0, bswap(bl.DATA)]
 
+SONG, UART = bl.DATA + 0x200, 0x10000000        # DATA 8: 32 steps; +0x100: the two oscillator phases
+STEPS = 32
+
+
+def audio(spf=735, sh=3, lead=9, bass=19, A=("a0", "a1", "a2", "a3", "a4")):
+    """The synth, part of the frame loop: every frame it computes one frame's worth of samples
+    (two oscillators: a square lead that fades through each step, a saw bass) and writes them, low
+    byte then high byte, to the serial port -- which is wired to the sound card. The tune is 32
+    words in the data area: lead pitch in the low half, bass pitch in the high half, 0 = rest.
+    s5 = frame number. Temporaries t0-t4 and five a registers."""
+    a0, a1, a2, a3, a4 = A
+    return [f"srli t0, s5, {sh}", f"andi t0, t0, {STEPS - 1}", "slli t0, t0, 2", f"li {a0}, {SONG}",
+            f"add t0, t0, {a0}", "lw t0, 0(t0)", "slli t1, t0, 16", "srli t2, t0, 16", "slli t2, t2, 16",
+            f"andi t3, s5, {(1 << sh) - 1}", f"li t4, {1 << sh}", "sub t3, t4, t3", f"slli t3, t3, {lead + 3 - sh}",
+            "sltu t4, zero, t1", "sub t4, zero, t4", "and t3, t3, t4",
+            f"lw {a1}, 0x100({a0})", f"lw {a2}, 0x104({a0})", f"li {a3}, {UART}", f"li {a4}, {spf}",
+            f"smp: add {a1}, {a1}, t1", f"add {a2}, {a2}, t2", f"srai t0, {a1}, 31", "xor t0, t0, t3",
+            f"srai t4, {a2}, {bass}", "add t0, t0, t4", f"sb t0, 0({a3})", "srli t0, t0, 8", f"sb t0, 0({a3})",
+            f"addi {a4}, {a4}, -1", f"bne {a4}, zero, smp", f"sw {a1}, 0x100({a0})", f"sw {a2}, 0x104({a0})"]
+
+
+def pitch(midi):
+    """MIDI note -> 16-bit oscillator step at 44100 samples/s."""
+    return round(440 * 2 ** ((midi - 69) / 12) * 65536 / 44100)
+
+
+def song(rng):
+    """An original 4-bar tune: -> 32 words, bass step << 16 | lead step."""
+    key = rng.choice([45, 47, 48, 50, 52])                      # A B C D E
+    minor = rng.random() < 0.7
+    scale = [0, 2, 3, 5, 7, 8, 10] if minor else [0, 2, 4, 5, 7, 9, 11]
+    prog = rng.choice([[0, 5, 2, 6], [0, 3, 5, 4], [0, 6, 5, 6], [0, 2, 3, 4]] if minor else
+                      [[0, 4, 5, 3], [0, 3, 4, 0], [0, 5, 3, 4], [0, 3, 0, 4]])
+    deg = lambda d: key + 12 * (d // 7) + scale[d % 7]
+    brhy = rng.choice([[1, 0, 1, 0, 1, 0, 2, 0], [1, 1, 0, 1, 1, 0, 2, 1], [1, 0, 0, 1, 0, 0, 2, 0], [1, 2, 1, 2, 1, 2, 1, 2]])
+    lrhy = [rng.random() < 0.75 for _ in range(8)]
+    lrhy[0] = True
+    motif = [rng.choice([0, 2, 4, 7, 9]) for _ in range(8)]      # chord tones: root third fifth octave tenth
+    out = []
+    for bar, root in enumerate(prog):
+        for i in range(8):
+            b = {0: 0, 1: pitch(deg(root) - 12), 2: pitch(deg(root))}[brhy[i]]
+            m = motif[i] if bar != 3 or i < 4 else rng.choice([0, 2, 4, 7, 9, 11])     # last bar: a new ending
+            l = pitch(deg(root + m) + 12) if lrhy[i] else 0
+            out.append(b << 16 | l)
+    return out
+
+
 RUNTIME = f"""
         li sp, 0x83f00000
         li s2, {bl.MB}
@@ -121,6 +169,7 @@ m1:     lw t1, 0x40(s2)
         csrrci zero, 0x300, 8
 m2:     addi s5, s5, 1
         sw s5, 0x44(s2)            # frame counter
+{chr(10).join("        " + l for l in audio())}
         li t0, 166667
         add s4, s4, t0
 wt:     lw t0, 0(s3)               # wait for the next 1/60 s
@@ -179,12 +228,16 @@ def runtime(rng):
     rng.shuffle(tm)
     tm.insert(rng.randint(tm.index("li s3, 0x0200bff8") + 1, 3), "lw s4, 0(s3)")
     emit(tm)
+    period, spf = rng.choice([(166667, 735), (166667, 735), (142857, 630)])    # samples per frame go with the frame rate
     emit(["loop: lw t1, 0(s2)", "beq t1, zero, m1", "sw zero, 0(s2)", "sw t1, 0x40(s2)",
           "m1: lw t1, 0x40(s2)", "beq t1, zero, m2", "lw t0, 0(s3)", "lw t2, 4(s3)",
           f"li t3, {rng.choice([500000, 1000000, 2000000])}", "add t3, t0, t3", "sltu t4, t3, t0", "add t2, t2, t4",
           "li t4, -1", "sw t4, 4(s6)", "sw t3, 0(s6)", "sw t2, 4(s6)", "li t0, 0x80", "csrrs zero, 0x304, t0",
           "csrrsi zero, 0x300, 8", "mv a0, s5", "jalr ra, 0(t1)", "csrrci zero, 0x300, 8",
-          "m2: addi s5, s5, 1", "sw s5, 0x44(s2)", f"li t0, {rng.choice([166667, 166667, 142857])}", "add s4, s4, t0",
+          "m2: addi s5, s5, 1", "sw s5, 0x44(s2)"] +
+         audio(spf, rng.choice([3, 3, 2]), rng.choice([9, 9, 8]), rng.choice([19, 19, 20]),
+               rng.sample(["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"], 5)) +
+         [f"li t0, {period}", "add s4, s4, t0",
           "wt: lw t0, 0(s3)", "sub t0, t0, s4", "blt t0, zero, wt", "j loop"])
     # registers: the temporaries are any five of t0-t6; the long-lived values (mailbox, timer, frame
     # number...) sit in any of s0, s2-s6 -- not s1 or s7-s11, which the effects use for themselves
@@ -244,6 +297,7 @@ def script(seed, state=None):
         out += ["DATA 0"] + [f".word {w:#010x}" for w in CFG]
         out += ["DATA 1"] + [f".word {w:#010x}" for w in DMA]
         out += ["CODE 0"] + canon(runtime(rng) if VARY else RUNTIME) + ["RUN 0", "CHECK"]
+    out += ["DATA 8"] + [f"{4 * i:x}: .word {w:#010x}" for i, w in enumerate(song(rng))]    # offsets: so it knows where 32 ends
     beat = 0
     for k in range(1, rng.randint(3, 5) + 1):
         out += [f"WAIT {beat}", f"CODE {k}"] + effect(rng) + [f"RUN {k}"]

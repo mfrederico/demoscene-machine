@@ -23,7 +23,7 @@ This is an experiment, not a product. See [Status](#status) for what does and do
    traps. The screen is black.
 2. `runner/bincode_run --bare` loads the model (llama.cpp) and lets it generate.
 3. The model probes the machine. If it is empty, the model writes its own runtime, about 115
-   instructions: display driver, sine table, frame loop with timing, watchdog. It then runs it and
+   instructions (150 with the synth): display driver, sine table, frame loop with timing, watchdog. It then runs it and
    checks that it came up.
 4. The model writes full-screen effects, one routine per scene, each with its own pixel loops, and
    switches the runtime to each new one.
@@ -168,10 +168,13 @@ Works:
   runs its own effects at 60-70 fps. About 126 tokens/s on an RTX 3060 laptop GPU; the boot takes
   roughly 15 seconds.
 - The probe decides whether to boot or go straight to scenes.
+- **Sound** (newer checkpoint, `train/ckpt_bare_music2`, not yet in the published model): the model
+  writes a two-oscillator synth into its frame loop (33 instructions that send samples to the serial
+  port, which is wired to the sound card) and a 32-step tune as data. In 8 test boots, all 8 booted
+  and played; the notes of the written tune were found in the recorded audio. 7 of 8 tunes had the
+  right length, and one demo crashed in a later scene.
 
 Does not work yet:
-- **No sound** on the bare machine. The serial port is wired to the sound card, but the model has
-  not been trained to write a synth.
 - **No ending.** The model does not emit END; the runner stops at `--max-new`.
 - **One faulting scene stops the demo.** The stub catches the trap, but the model has not been
   trained to repair on the bare machine.
