@@ -1,0 +1,506 @@
+; LATTICE VOID
+PROBE
+DATA 0
+.word 0x00000000
+.word 0x00000082
+.word 0x58523234
+.word 0x00000000
+.word 0x40010000
+.word 0xc8000000
+.word 0x00050000
+DATA 1
+.word 0x00000000
+.word 0x1c000000
+.word 0x00000000
+.word 0x0000f082
+CODE 0
+0: lui s5, 0x83000
+4: addi s5, s5, 0x0
+8: sw zero, 0x40(s5)
+c: lui sp, 0x83f00
+10: addi sp, sp, 0x0
+14: lui s1, 0x10100
+18: addi s1, s1, 0x0
+1c: lui s6, 0x82f00
+20: addi s6, s6, 0x0
+24: lui t5, 0x82f00
+28: addi t5, t5, 0x400
+2c: lui t6, 0x0
+30: addi t6, t6, 0x0
+34: andi t4, t6, 0x7f
+38: lui t1, 0x0
+3c: addi t1, t1, 0x40
+40: blt t4, t1, 0x10
+44: lui t1, 0x0
+48: addi t1, t1, 0x7f
+4c: sub t4, t1, t4
+50: slli t4, t4, 0x1
+54: andi t1, t6, 0x80
+58: beq t1, zero, 0x8
+5c: sub t4, zero, t4
+60: addi t4, t4, 0x80
+64: add t1, t5, t6
+68: sb t4, 0x0(t1)
+6c: addi t6, t6, 0x1
+70: lui t1, 0x0
+74: addi t1, t1, 0x100
+78: bne t6, t1, -0x44
+7c: lui t5, 0x2
+80: addi t5, t5, 0x900
+84: sh t5, 0x8(s1)
+88: lui t6, 0x0
+8c: addi t6, t6, 0x0
+90: lui t4, 0x0
+94: addi t4, t4, 0x4
+98: lbu t5, 0x0(s1)
+9c: slli t6, t6, 0x8
+a0: or t6, t6, t5
+a4: addi t4, t4, 0xfff
+a8: bne t4, zero, -0x10
+ac: beq t6, zero, 0x7c
+b0: addi t1, s6, 0x80
+b4: lui t4, 0x0
+b8: addi t4, t4, 0x40
+bc: lbu t5, 0x0(s1)
+c0: sb t5, 0x0(t1)
+c4: addi t1, t1, 0x1
+c8: addi t4, t4, 0xfff
+cc: bne t4, zero, -0x10
+d0: addi t6, t6, 0xfff
+d4: lw t5, 0x88(s6)
+d8: lui t4, 0x2f637
+dc: addi t4, t4, 0x465
+e0: bne t5, t4, -0x34
+e4: lw t5, 0x8c(s6)
+e8: lui t4, 0x666d6
+ec: addi t4, t4, 0x172
+f0: bne t5, t4, -0x44
+f4: lhu t5, 0x90(s6)
+f8: lui t4, 0x0
+fc: addi t4, t4, 0x62
+100: bne t5, t4, -0x54
+104: lhu t5, 0x84(s6)
+108: lui t4, 0x18000
+10c: addi t4, t4, 0x0
+110: or t5, t5, t4
+114: sw t5, 0x40(s6)
+118: sw zero, 0x10(s1)
+11c: lui t5, 0x4000f
+120: addi t5, t5, 0x82
+124: sw t5, 0x14(s1)
+128: lui s4, 0x0
+12c: addi s4, s4, 0x0
+130: lui s3, 0x200c
+134: addi s3, s3, 0xff8
+138: lw s2, 0x0(s3)
+13c: lui s0, 0x2004
+140: addi s0, s0, 0x0
+144: lw t6, 0x0(s5)
+148: beq t6, zero, 0xc
+14c: sw zero, 0x0(s5)
+150: sw t6, 0x40(s5)
+154: lw t6, 0x40(s5)
+158: beq t6, zero, 0x50
+15c: lw t5, 0x0(s3)
+160: lw t4, 0x4(s3)
+164: lui t1, 0x7a
+168: addi t1, t1, 0x120
+16c: add t1, t5, t1
+170: sltu t0, t1, t5
+174: add t4, t4, t0
+178: lui t0, 0x0
+17c: addi t0, t0, 0xfff
+180: sw t0, 0x4(s0)
+184: sw t1, 0x0(s0)
+188: sw t4, 0x4(s0)
+18c: lui t5, 0x0
+190: addi t5, t5, 0x80
+194: csrrs zero, 0x304, t5
+198: csrrsi zero, 0x300, 0x8
+19c: addi a0, s4, 0x0
+1a0: jalr ra, 0x0(t6)
+1a4: csrrci zero, 0x300, 0x8
+1a8: addi s4, s4, 0x1
+1ac: sw s4, 0x44(s5)
+1b0: lui a6, 0x82f00
+1b4: addi a6, a6, 0x500
+1b8: lui a7, 0x8201c
+1bc: addi a7, a7, 0x200
+1c0: lui a4, 0xff6
+1c4: addi a4, a4, 0xc0
+1c8: lui a0, 0x0
+1cc: addi a0, a0, 0x140
+1d0: slli t0, s4, 0x1
+1d4: addi t1, zero, 0x0
+1d8: addi t4, zero, 0x0
+1dc: add t5, t4, t0
+1e0: srli t6, t5, 0x5
+1e4: andi t6, t6, 0x3f
+1e8: add t6, t6, a6
+1ec: lbu t6, 0x80(t6)
+1f0: andi t6, t6, 0x1f
+1f4: slli t6, t6, 0x2
+1f8: add t6, t6, a6
+1fc: lw t6, 0x0(t6)
+200: srli t5, t5, 0x2
+204: andi t5, t5, 0x7
+208: srli a3, t1, 0x2
+20c: slli a5, a3, 0x2
+210: add a3, a3, a5
+214: add a3, a3, t5
+218: srl t6, t6, a3
+21c: sltiu t5, t5, 0x5
+220: and t6, t6, t5
+224: andi t6, t6, 0x1
+228: sub t6, zero, t6
+22c: and t6, t6, a4
+230: sw t6, 0x0(a7)
+234: addi a7, a7, 0x4
+238: addi t4, t4, 0x1
+23c: bne t4, a0, -0x60
+240: addi t1, t1, 0x1
+244: lui t5, 0x0
+248: addi t5, t5, 0x14
+24c: bne t1, t5, -0x74
+250: srli t5, s4, 0x2
+254: andi t5, t5, 0x1f
+258: slli t5, t5, 0x2
+25c: lui a4, 0x82f00
+260: addi a4, a4, 0x200
+264: add t5, t5, a4
+268: lw t5, 0x0(t5)
+26c: slli t6, t5, 0x10
+270: srli t4, t5, 0x10
+274: slli t4, t4, 0x10
+278: andi t1, s4, 0x3
+27c: lui t0, 0x0
+280: addi t0, t0, 0x4
+284: sub t1, t0, t1
+288: slli t1, t1, 0xa
+28c: sltu t0, zero, t6
+290: sub t0, zero, t0
+294: and t1, t1, t0
+298: lw a7, 0x100(a4)
+29c: lw a1, 0x104(a4)
+2a0: lui a3, 0x10000
+2a4: addi a3, a3, 0x0
+2a8: lui a2, 0x0
+2ac: addi a2, a2, 0x2df
+2b0: add a7, a7, t6
+2b4: add a1, a1, t4
+2b8: srai t5, a7, 0x1f
+2bc: xor t5, t5, t1
+2c0: srai t0, a1, 0x13
+2c4: add t5, t5, t0
+2c8: sb t5, 0x0(a3)
+2cc: srli t5, t5, 0x8
+2d0: sb t5, 0x0(a3)
+2d4: addi a2, a2, 0xfff
+2d8: bne a2, zero, -0x28
+2dc: sw a7, 0x100(a4)
+2e0: sw a1, 0x104(a4)
+2e4: lui t5, 0x29
+2e8: addi t5, t5, 0xb0b
+2ec: add s2, s2, t5
+2f0: lw t5, 0x0(s3)
+2f4: sub t5, t5, s2
+2f8: blt t5, zero, -0x8
+2fc: jal zero, -0x1b8
+RUN 0
+CHECK
+DATA 8
+0: .word 0x006d040e
+4: .word 0x00000369
+8: .word 0x006d028e
+c: .word 0x00000369
+10: .word 0x006d0207
+14: .word 0x00000207
+18: .word 0x00da0207
+1c: .word 0x00000369
+20: .word 0x00c207a7
+24: .word 0x00000613
+28: .word 0x00c2048d
+2c: .word 0x00000613
+30: .word 0x00c203d4
+34: .word 0x000003d4
+38: .word 0x018503d4
+3c: .word 0x00000613
+40: .word 0x00ad06d2
+44: .word 0x0000056a
+48: .word 0x00ad040e
+4c: .word 0x0000056a
+50: .word 0x00ad0369
+54: .word 0x00000369
+58: .word 0x015a0369
+5c: .word 0x0000056a
+60: .word 0x00c207a7
+64: .word 0x00000613
+68: .word 0x00c2048d
+6c: .word 0x00000613
+70: .word 0x00c2030a
+74: .word 0x000007a7
+78: .word 0x0185030a
+7c: .word 0x0000091a
+DATA 20
+0: .word 0x00000000
+4: .word 0x0118fe2e
+8: .word 0x00f8be2f
+c: .word 0x01e0843e
+10: .word 0x00f8c62f
+14: .word 0x01f0bc3f
+18: .word 0x0010bc3f
+1c: .word 0x01e8e43e
+20: .word 0x0118fe31
+24: .word 0x01f2109f
+28: .word 0x0064a11c
+2c: .word 0x01149d31
+30: .word 0x01f08421
+34: .word 0x0118d771
+38: .word 0x011cd671
+3c: .word 0x00e8c62e
+40: .word 0x0010be2f
+44: .word 0x0164d62e
+48: .word 0x0114be2f
+4c: .word 0x00f8383e
+50: .word 0x0042109f
+54: .word 0x00e8c631
+58: .word 0x00454631
+5c: .word 0x011dd631
+60: .word 0x01151151
+64: .word 0x00421151
+68: .word 0x01f1111f
+; SAY EVERY WORD WRITTEN BY A MODEL   TURN IT UP   MAKE THINGS MOVE
+DATA 22
+0: .word 0x4c4c4548
+4: .word 0x4f57204f
+8: .word 0x20202050
+c: .word 0x20202020
+10: .word 0x20202020
+14: .word 0x20202020
+18: .word 0x20202020
+1c: .word 0x20202020
+20: .word 0x20202020
+24: .word 0x20202020
+28: .word 0x20202020
+2c: .word 0x20202020
+30: .word 0x20202020
+34: .word 0x20202020
+38: .word 0x20202020
+3c: .word 0x20202020
+WAIT 0
+CODE 1
+0: lui s7, 0x82000
+4: addi s7, s7, 0x0
+8: lui a3, 0x82f00
+c: addi a3, a3, 0x400
+10: addi s9, a0, 0x0
+14: lui s10, 0x0
+18: addi s10, s10, 0x140
+1c: lui s11, 0x0
+20: addi s11, s11, 0xc8
+24: lui s8, 0x0
+28: addi s8, s8, 0x0
+2c: lui s1, 0x0
+30: addi s1, s1, 0x0
+34: addi a0, s1, 0x0
+38: addi a1, s8, 0x0
+3c: addi a2, s9, 0x0
+40: addi t0, a0, 0xf60
+44: mul t0, t0, t0
+48: addi t1, a1, 0xf9c
+4c: mul t1, t1, t1
+50: add t0, t0, t1
+54: srli t0, t0, 0x6
+58: addi t1, a0, 0xf60
+5c: addi t2, a1, 0xf9c
+60: mul t1, t1, t2
+64: srli t1, t1, 0x6
+68: add t0, t0, t1
+6c: addi t1, a0, 0xf60
+70: mul t1, t1, t1
+74: addi t2, a1, 0xf9c
+78: mul t2, t2, t2
+7c: add t1, t1, t2
+80: srli t1, t1, 0x8
+84: add t0, t0, t1
+88: andi a0, t0, 0xff
+8c: add t0, a0, a3
+90: lbu t0, 0x0(t0)
+94: slli t0, t0, 0x10
+98: srli t1, a0, 0x2
+9c: slli t1, t1, 0x8
+a0: or t0, t0, t1
+a4: srli t2, a0, 0x4
+a8: or a0, t0, t2
+ac: sw a0, 0x0(s7)
+b0: addi s7, s7, 0x4
+b4: addi s1, s1, 0x1
+b8: bne s1, s10, -0x84
+bc: addi s8, s8, 0x1
+c0: bne s8, s11, -0x94
+c4: ret
+RUN 1
+WAIT 4
+CODE 2
+0: lui s7, 0x82000
+4: addi s7, s7, 0x0
+8: lui a3, 0x82f00
+c: addi a3, a3, 0x400
+10: slli s9, a0, 0x2
+14: lui s10, 0x0
+18: addi s10, s10, 0x140
+1c: lui s11, 0x0
+20: addi s11, s11, 0xc8
+24: lui s8, 0x0
+28: addi s8, s8, 0x0
+2c: lui s1, 0x0
+30: addi s1, s1, 0x0
+34: addi a0, s1, 0x0
+38: addi a1, s8, 0x0
+3c: addi a2, s9, 0x0
+40: addi t0, a0, 0xf60
+44: mul t0, t0, t0
+48: addi t1, a1, 0xf9c
+4c: mul t1, t1, t1
+50: add t0, t0, t1
+54: srli t0, t0, 0x7
+58: addi t1, a0, 0xf60
+5c: mul t1, t1, t1
+60: addi t2, a1, 0xf9c
+64: mul t2, t2, t2
+68: add t1, t1, t2
+6c: srli t1, t1, 0x8
+70: add t0, t0, t1
+74: add t1, a0, a2
+78: andi t1, t1, 0xff
+7c: add t1, t1, a3
+80: lbu t1, 0x0(t1)
+84: add t0, t0, t1
+88: andi a0, t0, 0xff
+8c: add t0, a0, a3
+90: lbu t0, 0x0(t0)
+94: addi t1, a0, 0x60
+98: andi t1, t1, 0xff
+9c: add t1, t1, a3
+a0: lbu t1, 0x0(t1)
+a4: addi t2, a0, 0x80
+a8: andi t2, t2, 0xff
+ac: add t2, t2, a3
+b0: lbu t2, 0x0(t2)
+b4: slli t0, t0, 0x10
+b8: slli t1, t1, 0x8
+bc: or t0, t0, t1
+c0: or a0, t0, t2
+c4: sw a0, 0x0(s7)
+c8: addi s7, s7, 0x4
+cc: addi s1, s1, 0x1
+d0: bne s1, s10, -0x9c
+d4: addi s8, s8, 0x1
+d8: bne s8, s11, -0xac
+dc: ret
+RUN 2
+WAIT 12
+CODE 3
+0: lui s7, 0x82000
+4: addi s7, s7, 0x0
+8: lui a3, 0x82f00
+c: addi a3, a3, 0x400
+10: addi s9, a0, 0x0
+14: lui s10, 0x0
+18: addi s10, s10, 0x140
+1c: lui s11, 0x0
+20: addi s11, s11, 0xc8
+24: lui s8, 0x0
+28: addi s8, s8, 0x0
+2c: lui s1, 0x0
+30: addi s1, s1, 0x0
+34: addi a0, s1, 0x0
+38: addi a1, s8, 0x0
+3c: addi a2, s9, 0x0
+40: addi t0, a0, 0xf60
+44: mul t0, t0, t0
+48: addi t1, a1, 0xf9c
+4c: mul t1, t1, t1
+50: add t0, t0, t1
+54: srli t0, t0, 0x5
+58: add t1, a0, a2
+5c: slli t2, a2, 0x2
+60: sub t1, t1, t2
+64: add t0, t0, t1
+68: andi t0, t0, 0xff
+6c: add t0, t0, a3
+70: lbu t0, 0x0(t0)
+74: andi a0, t0, 0xff
+78: add t0, a0, a3
+7c: lbu t0, 0x0(t0)
+80: addi t1, a0, 0x55
+84: andi t1, t1, 0xff
+88: add t1, t1, a3
+8c: lbu t1, 0x0(t1)
+90: addi t2, a0, 0xaa
+94: andi t2, t2, 0xff
+98: add t2, t2, a3
+9c: lbu t2, 0x0(t2)
+a0: slli t0, t0, 0x10
+a4: slli t1, t1, 0x8
+a8: or t0, t0, t1
+ac: or a0, t0, t2
+b0: sw a0, 0x0(s7)
+b4: addi s7, s7, 0x4
+b8: addi s1, s1, 0x1
+bc: bne s1, s10, -0x88
+c0: addi s8, s8, 0x1
+c4: bne s8, s11, -0x98
+c8: ret
+RUN 3
+WAIT 18
+CODE 4
+0: lui s7, 0x82000
+4: addi s7, s7, 0x0
+8: lui a3, 0x82f00
+c: addi a3, a3, 0x400
+10: addi s9, a0, 0x0
+14: lui s10, 0x0
+18: addi s10, s10, 0x140
+1c: lui s11, 0x0
+20: addi s11, s11, 0xc8
+24: lui s8, 0x0
+28: addi s8, s8, 0x0
+2c: lui s1, 0x0
+30: addi s1, s1, 0x0
+34: addi a0, s1, 0x0
+38: addi a1, s8, 0x0
+3c: addi a2, s9, 0x0
+40: addi t0, a0, 0xf60
+44: mul t0, t0, t0
+48: addi t1, a1, 0xf9c
+4c: mul t1, t1, t1
+50: add t0, t0, t1
+54: srli t0, t0, 0x6
+58: add t1, a1, a2
+5c: addi t2, a0, 0xf60
+60: mul t2, t2, t2
+64: addi t3, a1, 0xf9c
+68: mul t3, t3, t3
+6c: add t2, t2, t3
+70: srli t2, t2, 0x6
+74: add t1, t1, t2
+78: mul t0, t0, t1
+7c: srli t0, t0, 0x8
+80: andi a0, t0, 0xff
+84: add t0, a0, a3
+88: lbu t0, 0x0(t0)
+8c: slli t0, t0, 0x10
+90: srli t1, a0, 0x2
+94: slli t1, t1, 0x8
+98: or t0, t0, t1
+9c: srli t2, a0, 0x4
+a0: or a0, t0, t2
+a4: sw a0, 0x0(s7)
+a8: addi s7, s7, 0x4
+ac: addi s1, s1, 0x1
+b0: bne s1, s10, -0x7c
+b4: addi s8, s8, 0x1
+b8: bne s8, s11, -0x8c
+bc: ret
+RUN 4

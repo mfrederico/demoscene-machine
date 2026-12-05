@@ -83,6 +83,70 @@ def song(rng):
     return out
 
 
+FONT, MSG_LEN = bl.DATA + 0x500, 64                # DATA 20: one word per glyph; DATA 22 (+0x80): the message
+GLYPHS = """
+.###. ####. .#### ####. ##### ##### .#### #...# ##### ..### #...# #.... #...#
+#...# #...# #.... #...# #.... #.... #.... #...# ..#.. ...#. #..#. #.... ##.##
+##### ####. #.... #...# ####. ####. #..## ##### ..#.. ...#. ###.. #.... #.#.#
+#...# #...# #.... #...# #.... #.... #...# #...# ..#.. #..#. #..#. #.... #...#
+#...# ####. .#### ####. ##### #.... .#### #...# ##### .##.. #...# ##### #...#
+
+#...# .###. ####. .###. ####. .#### ##### #...# #...# #...# #...# #...# #####
+##..# #...# #...# #...# #...# #.... ..#.. #...# #...# #...# .#.#. .#.#. ...#.
+#.#.# #...# ####. #.#.# ####. .###. ..#.. #...# #...# #.#.# ..#.. ..#.. ..#..
+#..## #...# #.... #..#. #..#. ....# ..#.. #...# .#.#. ##.## .#.#. ..#.. .#...
+#...# .###. #.... .##.# #...# ####. ..#.. .###. ..#.. #...# #...# ..#.. #####
+"""
+
+
+def font():
+    """A 5x5 font, A-Z: -> 27 words (glyph 0 is the space). Bit row*5+column, column 0 on the left."""
+    out = [0]
+    for block in GLYPHS.strip().split("\n\n"):
+        rows = [r.split() for r in block.split("\n")]
+        for g in range(len(rows[0])):
+            out.append(sum(1 << (r * 5 + c) for r in range(5) for c in range(5) if rows[r][g][c] == "#"))
+    return out
+
+
+def scroller(speed=1, top=172, colour=0xFFFFFF, A=("a0", "a1", "a2", "a3", "a4", "a5")):
+    """The scroller, part of the frame loop: a 20-line band drawn over whatever the scene left.
+    Each letter is a 5x5 glyph (one data word) shown 4x, in a cell 32 pixels wide; the message is
+    64 bytes of ASCII and moves `speed` pixels per frame. s5 = frame number."""
+    a0, a1, a2, a3, a4, a5 = A
+    return [f"li {a0}, {FONT}", f"li {a1}, {bl.FB + top * bl.W * 4}", f"li {a4}, {colour}", f"li {a5}, {bl.W}",
+            f"slli t4, s5, {speed}", "mv t3, zero",
+            "ry: mv t2, zero",
+            "rx: add t0, t2, t4", "srli t1, t0, 5", f"andi t1, t1, {MSG_LEN - 1}", f"add t1, t1, {a0}",
+            "lbu t1, 0x80(t1)", "andi t1, t1, 31", "slli t1, t1, 2", f"add t1, t1, {a0}", "lw t1, 0(t1)",
+            "srli t0, t0, 2", "andi t0, t0, 7", f"srli {a2}, t3, 2", f"slli {a3}, {a2}, 2", f"add {a2}, {a2}, {a3}",
+            f"add {a2}, {a2}, t0", f"srl t1, t1, {a2}", "sltiu t0, t0, 5", "and t1, t1, t0", "andi t1, t1, 1",
+            "sub t1, zero, t1", f"and t1, t1, {a4}", f"sw t1, 0({a1})", f"addi {a1}, {a1}, 4", "addi t2, t2, 1",
+            f"bne t2, {a5}, rx", "addi t3, t3, 1", "li t0, 20", "bne t3, t0, ry"]
+
+
+SAY = ["GREETINGS FROM THE BARE MACHINE", "NO FIRMWARE HERE", "EVERY WORD WRITTEN BY A MODEL", "HELLO WORLD",
+       "THIS IS NOT TEXT", "ONLY BITS", "STRAIGHT INTO MEMORY", "RISC FIVE LIVES", "RUNNING ON EMPTY SILICON",
+       "IT BOOTED ITSELF", "PIXELS AND SOUND", "CODE POKED IN BY HAND", "LOOPS AND BRANCHES", "SINE WAVES FOREVER",
+       "KEEP SCROLLING", "THE MIDDLE LAYER IS CALLING", "WAKE UP LITTLE CPU", "DREAM IN HEX", "ALL YOURS NOW",
+       "LOVE TO THE DEMOSCENE", "HELLO FRIENDS", "STAY CURIOUS", "MAKE THINGS MOVE", "SMALL FAST LOUD",
+       "NOTHING WAS INSTALLED", "THE SCREEN WAS BLACK", "THEN THERE WAS A LOOP", "ONE WORD AT A TIME",
+       "NO PARSER NO ASSEMBLER", "THIRTY TWO BITS EACH", "A SYNTH FROM SCRATCH", "SQUARE AND SAW", "SIXTY FRAMES A SECOND",
+       "WATCH THE WATCHDOG", "TRAPS ARE FOR CATCHING", "A FONT IN FIVE BY FIVE", "WRITTEN NOT COMPILED",
+       "FORWARD PASS TO FRAMEBUFFER", "WE ARE STILL HERE", "SEE YOU NEXT BOOT", "THANKS FOR WATCHING", "MORE TO COME",
+       "HIGH FIVE TO QEMU", "TURN IT UP", "ENJOY THE SHOW", "SCENE BY SCENE", "COLOURS FROM A TABLE", "MADE OF MATH"]
+
+
+def message(rng):
+    """-> (text, 16 words): 64 characters, capitals and spaces, four ASCII bytes per word."""
+    t = ""
+    for ph in rng.sample(SAY, 6):
+        if len(t) + len(ph) <= MSG_LEN - 3:
+            t += ph + "   "
+    t = t.strip().ljust(MSG_LEN)
+    return t.rstrip(), [int.from_bytes(t[i:i + 4].encode(), "little") for i in range(0, MSG_LEN, 4)]
+
+
 RUNTIME = f"""
         li sp, 0x83f00000
         li s2, {bl.MB}
@@ -169,6 +233,7 @@ m1:     lw t1, 0x40(s2)
         csrrci zero, 0x300, 8
 m2:     addi s5, s5, 1
         sw s5, 0x44(s2)            # frame counter
+{chr(10).join("        " + (l if ":" in l else "        " + l) for l in scroller())}
 {chr(10).join("        " + l for l in audio())}
         li t0, 166667
         add s4, s4, t0
@@ -235,6 +300,8 @@ def runtime(rng):
           "li t4, -1", "sw t4, 4(s6)", "sw t3, 0(s6)", "sw t2, 4(s6)", "li t0, 0x80", "csrrs zero, 0x304, t0",
           "csrrsi zero, 0x300, 8", "mv a0, s5", "jalr ra, 0(t1)", "csrrci zero, 0x300, 8",
           "m2: addi s5, s5, 1", "sw s5, 0x44(s2)"] +
+         scroller(rng.choice([1, 1, 0]), rng.choice([172, 172, 8, 90]), rng.choice([0xFFFFFF, 0xFFD040, 0x40FFC0, 0xFF60C0]),
+                  rng.sample(["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"], 6)) +
          audio(spf, rng.choice([3, 3, 2]), rng.choice([9, 9, 8]), rng.choice([19, 19, 20]),
                rng.sample(["a0", "a1", "a2", "a3", "a4", "a5", "a6", "a7"], 5)) +
          [f"li t0, {period}", "add s4, s4, t0",
@@ -298,6 +365,10 @@ def script(seed, state=None):
         out += ["DATA 1"] + [f".word {w:#010x}" for w in DMA]
         out += ["CODE 0"] + canon(runtime(rng) if VARY else RUNTIME) + ["RUN 0", "CHECK"]
     out += ["DATA 8"] + [f"{4 * i:x}: .word {w:#010x}" for i, w in enumerate(song(rng))]    # offsets: so it knows where 32 ends
+    if state != bl.RUNNING:          # the font; a machine that is already running has it
+        out += ["DATA 20"] + [f"{4 * i:x}: .word {w:#010x}" for i, w in enumerate(font())]
+    text, words = message(rng)
+    out += [f"; SAY {text}", "DATA 22"] + [f"{4 * i:x}: .word {w:#010x}" for i, w in enumerate(words)]
     beat = 0
     for k in range(1, rng.randint(3, 5) + 1):
         out += [f"WAIT {beat}", f"CODE {k}"] + effect(rng) + [f"RUN {k}"]

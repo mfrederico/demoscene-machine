@@ -14,3 +14,6 @@ bench/out/
 bench/multilane_bench
 bench/batch_bench
 bench/mailbox_bench
+ui/ckpt_*/
+ui/out/
+*.pt
