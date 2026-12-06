@@ -506,7 +506,7 @@ impl Page {
                     Some(f) if v == 3 => rows.last().and_then(|r| r.1.get(&f).cloned()).filter(|s| !s.is_empty()).unwrap_or_else(|| "-".into()),
                     Some(f) => {
                         let xs: Vec<f64> = rows.iter().filter_map(|r| r.1.get(&f)?.replace(',', "").parse().ok()).collect();
-                        let sum: f64 = xs.iter().sum();
+                        let sum: f64 = xs.iter().sum::<f64>() + 0.0;      // an empty sum is -0 in Rust
                         number(if v == 1 || xs.is_empty() { sum } else { sum / xs.len() as f64 })
                     }
                 };
