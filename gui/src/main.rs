@@ -28,7 +28,12 @@
 //!
 //!     cargo run --release -- apps/demo
 //!
-//! Rows are stored by table name in ~/.local/share/records-view/data.db (or $RECORDS_DB).
+//! An app folder may hold `data.dsn`: one line naming a CSV file or an SQLite database. Tables are
+//! then read from and saved to it. SQLite: a table record is the database table of that name
+//! (made if missing, columns added as fields appear). CSV: the file is the table named after it;
+//! the header row gives the columns. Any other table uses the store below.
+//!
+//! Rows are otherwise stored by table name in ~/.local/share/records-view/data.db (or $RECORDS_DB).
 
 use gpui_kit::component::{
     alert::Alert,
@@ -180,6 +185,77 @@ fn open_db() -> rusqlite::Connection {
     db
 }
 
+/// Where a table's rows live.
+enum Source {
+    Store,                       // the viewer's own store (above)
+    Sqlite(rusqlite::Connection),
+    Csv(String),
+}
+
+fn yes(v: &str) -> bool {
+    matches!(v.trim().to_lowercase().as_str(), "yes" | "y" | "1" | "true" | "t")
+}
+
+fn ident(name: &str) -> String {
+    format!("\"{}\"", name.replace('"', "\"\""))
+}
+
+/// The database's own spelling of a table name, if it has that table.
+fn real_table(db: &rusqlite::Connection, name: &str) -> Option<String> {
+    db.query_row("SELECT name FROM sqlite_master WHERE type = 'table' AND lower(name) = lower(?1)", [name], |r| r.get(0)).ok()
+}
+
+/// -> [(column, declared type)]
+fn columns(db: &rusqlite::Connection, table: &str) -> Vec<(String, String)> {
+    let Ok(mut q) = db.prepare(&format!("PRAGMA table_info({})", ident(table))) else { return vec![] };
+    q.query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, String>(2)?))).into_iter().flatten().flatten().collect()
+}
+
+/// Make the table if the database lacks it, and add any column a field needs.
+fn prepare_table(db: &rusqlite::Connection, table: &str, fields: &[String]) {
+    if real_table(db, table).is_none() {
+        db.execute(&format!("CREATE TABLE {} ({})", ident(table), fields.iter().map(|f| ident(f) + " TEXT").collect::<Vec<_>>().join(", ")), []).ok();
+    }
+    let have: Vec<String> = columns(db, table).into_iter().map(|(c, _)| c.to_lowercase()).collect();
+    for f in fields.iter().filter(|f| !have.contains(&f.to_lowercase())) {
+        db.execute(&format!("ALTER TABLE {} ADD COLUMN {} TEXT", ident(table), ident(f)), []).ok();
+    }
+}
+
+/// A yes/no goes into a numeric or boolean column as 1/0, the way such a column already holds it.
+fn sql_value(decl: &str, v: &str) -> String {
+    let d = decl.to_uppercase();
+    if (v == "yes" || v == "no") && (d.contains("INT") || d.contains("BOOL") || d.contains("NUM")) {
+        return if v == "yes" { "1".into() } else { "0".into() };
+    }
+    v.to_string()
+}
+
+fn read_csv(file: &str) -> (Vec<String>, Vec<Vec<String>>) {
+    let Ok(mut r) = csv::ReaderBuilder::new().flexible(true).from_path(file) else { return (vec![], vec![]) };
+    let head: Vec<String> = r.headers().map(|h| h.iter().map(str::to_string).collect()).unwrap_or_default();
+    let lines = r.records().flatten().map(|l| {
+        let mut l: Vec<String> = l.iter().map(str::to_string).collect();
+        l.resize(head.len(), String::new());
+        l
+    }).collect();
+    (head, lines)
+}
+
+fn write_csv(file: &str, head: &[String], lines: &[Vec<String>]) -> bool {
+    let tmp = format!("{file}.tmp");                          // written whole, then swapped in: a crash cannot leave half a file
+    let done = (|| -> Result<(), Box<dyn std::error::Error>> {
+        let mut w = csv::Writer::from_path(&tmp)?;
+        w.write_record(head)?;
+        for l in lines {
+            w.write_record(l)?;
+        }
+        w.flush()?;
+        Ok(())
+    })();
+    done.is_ok() && std::fs::rename(&tmp, file).is_ok()
+}
+
 fn number(x: f64) -> String {
     if x.fract() == 0.0 { format!("{x:.0}") } else { format!("{x:.2}") }
 }
@@ -231,7 +307,7 @@ impl Page {
             .map(|c| self.recs[c].text.clone())
             .collect();
         let got = self.fetched.get(&self.recs[rec].text).map(|v| v.as_slice()).unwrap_or(&[]);
-        got.iter().enumerate().map(|(n, v)| (n as i64, keys.iter().map(|k| (k.clone(), value_at(v, k))).collect())).collect()
+        got.iter().enumerate().map(|(n, v)| (n as i64, keys.iter().map(|k| (k.to_lowercase(), value_at(v, k))).collect())).collect()
     }
 
     /// May this address be contacted? Anything not on this computer waits for the user.
@@ -327,30 +403,150 @@ impl Page {
         }
     }
 
+    /// The app's own data file, if `data.dsn` names one and this table lives in it.
+    fn source(&self, table: &str) -> Source {
+        let Ok(dsn) = std::fs::read_to_string(format!("{}/data.dsn", self.path)) else { return Source::Store };
+        let dsn = dsn.trim();
+        let file = if dsn.starts_with('/') { dsn.to_string() } else { format!("{}/{}", self.path, dsn) };
+        if file.to_lowercase().ends_with(".csv") {
+            let stem = std::path::Path::new(&file).file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            return if slug(&stem) == slug(table) { Source::Csv(file) } else { Source::Store };
+        }
+        match rusqlite::Connection::open(&file) {
+            Ok(db) => Source::Sqlite(db),
+            Err(_) => Source::Store,
+        }
+    }
+
+    /// Every row of a table: (row id, lower-cased column name -> value as text).
     fn rows(&self, table: &str) -> Vec<Row> {
         let mut out: Vec<Row> = vec![];
-        let Ok(mut q) = self.db.prepare(
-            "SELECT r.id, c.field, c.value FROM rows r LEFT JOIN cells c ON c.row = r.id WHERE r.tbl = ?1 ORDER BY r.id",
-        ) else { return out };
-        let found = q.query_map([table], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?)));
-        for (id, field, value) in found.into_iter().flatten().flatten() {
-            if out.last().map(|r| r.0) != Some(id) {
-                out.push((id, HashMap::new()));
+        match self.source(table) {
+            Source::Csv(file) => {
+                let (head, lines) = read_csv(&file);
+                for (n, l) in lines.into_iter().enumerate() {
+                    out.push((n as i64, head.iter().map(|h| h.to_lowercase()).zip(l).collect()));
+                }
             }
-            if let (Some(f), Some(v)) = (field, value) {
-                out.last_mut().unwrap().1.insert(f, v);
+            Source::Sqlite(db) => {
+                let Some(t) = real_table(&db, table) else { return out };
+                let cols = columns(&db, &t);
+                let Ok(mut q) = db.prepare(&format!("SELECT rowid, * FROM {}", ident(&t))) else { return out };
+                let found = q.query_map([], |r| {
+                    let mut cells = HashMap::new();
+                    for (n, (c, _)) in cols.iter().enumerate() {
+                        let v = match r.get::<_, rusqlite::types::Value>(n + 1)? {
+                            rusqlite::types::Value::Null | rusqlite::types::Value::Blob(_) => String::new(),
+                            rusqlite::types::Value::Integer(i) => i.to_string(),
+                            rusqlite::types::Value::Real(x) => number(x),
+                            rusqlite::types::Value::Text(t) => t,
+                        };
+                        cells.insert(c.to_lowercase(), v);
+                    }
+                    Ok((r.get::<_, i64>(0)?, cells))
+                });
+                out.extend(found.into_iter().flatten().flatten());
+            }
+            Source::Store => {
+                let Ok(mut q) = self.db.prepare(
+                    "SELECT r.id, c.field, c.value FROM rows r LEFT JOIN cells c ON c.row = r.id WHERE r.tbl = ?1 ORDER BY r.id",
+                ) else { return out };
+                let found = q.query_map([table], |r| Ok((r.get::<_, i64>(0)?, r.get::<_, Option<String>>(1)?, r.get::<_, Option<String>>(2)?)));
+                for (id, field, value) in found.into_iter().flatten().flatten() {
+                    if out.last().map(|r| r.0) != Some(id) {
+                        out.push((id, HashMap::new()));
+                    }
+                    if let (Some(f), Some(v)) = (field, value) {
+                        out.last_mut().unwrap().1.insert(f.to_lowercase(), v);
+                    }
+                }
             }
         }
         out
     }
 
-    fn set(&self, row: i64, field: &str, value: &str) {
-        self.db.execute("INSERT OR REPLACE INTO cells(row, field, value) VALUES (?1, ?2, ?3)", rusqlite::params![row, field, value]).ok();
+    /// Store a new row. -> whether it was stored
+    fn insert(&self, table: &str, values: &[(String, String)]) -> bool {
+        match self.source(table) {
+            Source::Csv(file) => {
+                let (mut head, mut lines) = read_csv(&file);
+                let mut row = vec![String::new(); head.len()];
+                for (f, v) in values {
+                    let at = head.iter().position(|h| h.to_lowercase() == f.to_lowercase()).unwrap_or_else(|| {
+                        head.push(f.clone());                 // a field the file did not have yet: a new column
+                        lines.iter_mut().for_each(|l| l.push(String::new()));
+                        row.push(String::new());
+                        head.len() - 1
+                    });
+                    row[at] = v.clone();
+                }
+                lines.push(row);
+                write_csv(&file, &head, &lines)
+            }
+            Source::Sqlite(db) => {
+                let t = real_table(&db, table).unwrap_or_else(|| table.to_string());
+                let fields: Vec<String> = values.iter().map(|(f, _)| f.clone()).collect();
+                prepare_table(&db, &t, &fields);
+                let cols = columns(&db, &t);
+                let pairs: Vec<(String, String)> = values.iter().filter_map(|(f, v)| {
+                    let (c, decl) = cols.iter().find(|(c, _)| c.to_lowercase() == f.to_lowercase())?;
+                    Some((c.clone(), sql_value(decl, v)))
+                }).collect();
+                let sql = format!("INSERT INTO {} ({}) VALUES ({})", ident(&t),
+                    pairs.iter().map(|(c, _)| ident(c)).collect::<Vec<_>>().join(", "), vec!["?"; pairs.len()].join(", "));
+                db.execute(&sql, rusqlite::params_from_iter(pairs.iter().map(|(_, v)| v))).is_ok()
+            }
+            Source::Store => {
+                if self.db.execute("INSERT INTO rows(tbl) VALUES (?1)", [table]).is_err() {
+                    return false;
+                }
+                let row = self.db.last_insert_rowid();
+                values.iter().for_each(|(f, v)| self.set(table, row, f, v));
+                true
+            }
+        }
     }
 
-    fn delete(&self, row: i64) {
-        self.db.execute("DELETE FROM cells WHERE row = ?1", [row]).ok();
-        self.db.execute("DELETE FROM rows WHERE id = ?1", [row]).ok();
+    fn set(&self, table: &str, row: i64, field: &str, value: &str) {
+        match self.source(table) {
+            Source::Csv(file) => {
+                let (head, mut lines) = read_csv(&file);
+                if let (Some(at), Some(l)) = (head.iter().position(|h| h.to_lowercase() == field.to_lowercase()), lines.get_mut(row as usize)) {
+                    l[at] = value.to_string();
+                    write_csv(&file, &head, &lines);
+                }
+            }
+            Source::Sqlite(db) => {
+                let Some(t) = real_table(&db, table) else { return };
+                if let Some((c, decl)) = columns(&db, &t).into_iter().find(|(c, _)| c.to_lowercase() == field.to_lowercase()) {
+                    db.execute(&format!("UPDATE {} SET {} = ?1 WHERE rowid = ?2", ident(&t), ident(&c)), rusqlite::params![sql_value(&decl, value), row]).ok();
+                }
+            }
+            Source::Store => {
+                self.db.execute("INSERT OR REPLACE INTO cells(row, field, value) VALUES (?1, ?2, ?3)", rusqlite::params![row, field, value]).ok();
+            }
+        }
+    }
+
+    fn delete(&self, table: &str, row: i64) {
+        match self.source(table) {
+            Source::Csv(file) => {
+                let (head, mut lines) = read_csv(&file);
+                if (row as usize) < lines.len() {
+                    lines.remove(row as usize);
+                    write_csv(&file, &head, &lines);
+                }
+            }
+            Source::Sqlite(db) => {
+                if let Some(t) = real_table(&db, table) {
+                    db.execute(&format!("DELETE FROM {} WHERE rowid = ?1", ident(&t)), [row]).ok();
+                }
+            }
+            Source::Store => {
+                self.db.execute("DELETE FROM cells WHERE row = ?1", [row]).ok();
+                self.db.execute("DELETE FROM rows WHERE id = ?1", [row]).ok();
+            }
+        }
     }
 
     /// The form above record `i`, if there is one.
@@ -414,12 +610,12 @@ impl Page {
         if !values.iter().any(|(c, _, v)| !v.trim().is_empty() && !matches!(self.recs[*c].kind.as_str(), "select" | "checkbox")) {
             return;                                           // nothing typed: not a row
         }
-        if self.db.execute("INSERT INTO rows(tbl) VALUES (?1)", [&self.recs[table].text]).is_err() {
-            return;
+        let row: Vec<(String, String)> = values.iter().map(|(_, f, v)| (f.clone(), v.trim().to_string())).collect();
+        if !self.insert(&self.recs[table].text.clone(), &row) {
+            self.last = format!("could not save to {}", self.recs[table].text);
+            return cx.notify();
         }
-        let row = self.db.last_insert_rowid();
-        for (c, field, value) in values {
-            self.set(row, &field, value.trim());
+        for (c, _, _) in values {
             if let Some(s) = self.inputs.get(&c).cloned() {
                 s.update(cx, |s, cx| s.set_value("", window, cx));
             }
@@ -543,9 +739,9 @@ impl Page {
                 let rows = self.rows_of(table);
                 let figure = match field {
                     None => number(rows.len() as f64),
-                    Some(f) if v == 3 => rows.last().and_then(|r| r.1.get(&f).cloned()).filter(|s| !s.is_empty()).unwrap_or_else(|| "-".into()),
+                    Some(f) if v == 3 => rows.last().and_then(|r| r.1.get(&f.to_lowercase()).cloned()).filter(|s| !s.is_empty()).unwrap_or_else(|| "-".into()),
                     Some(f) => {
-                        let xs: Vec<f64> = rows.iter().filter_map(|r| r.1.get(&f)?.replace(',', "").parse().ok()).collect();
+                        let xs: Vec<f64> = rows.iter().filter_map(|r| r.1.get(&f.to_lowercase())?.replace(',', "").parse().ok()).collect();
                         let sum: f64 = xs.iter().sum::<f64>() + 0.0;      // an empty sum is -0 in Rust
                         number(if v == 1 || xs.is_empty() { sum } else { sum / xs.len() as f64 })
                     }
@@ -581,14 +777,14 @@ impl Page {
                 for (id, cells) in rows {
                     let mut l = line().text_color(rgb(0x334155));
                     for (f, ftype) in &fields {
-                        let value = cells.get(f).cloned().unwrap_or_default();
+                        let value = cells.get(&f.to_lowercase()).cloned().unwrap_or_default();
                         l = l.child(if *ftype == 3 && live {
                             // a yes/no field is a live tick box: ticking it changes the stored row
                             let f = f.clone();
                             div().flex_1().child(
-                                Checkbox::new(SharedString::from(format!("tick-{i}-{id}-{f}"))).checked(value == "yes")
+                                Checkbox::new(SharedString::from(format!("tick-{i}-{id}-{f}"))).checked(yes(&value))
                                     .on_change(cx.listener(move |this, on: &bool, _, cx| {
-                                        this.set(id, &f, if *on { "yes" } else { "no" });
+                                        this.set(&this.recs[table].text.clone(), id, &f, if *on { "yes" } else { "no" });
                                         cx.notify();
                                     })),
                             )
@@ -600,7 +796,7 @@ impl Page {
                         l = l.child(div().w_20().flex().justify_end().child(
                             Button::new(SharedString::from(format!("delete-{i}-{id}"))).ghost().label("Delete")
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.delete(id);
+                                    this.delete(&this.recs[table].text.clone(), id);
                                     cx.notify();
                                 })),
                         ));

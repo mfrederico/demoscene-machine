@@ -19,3 +19,4 @@ ui/out/
 *.pt
 gui/target/
 ui/run_*.log
+apps/
