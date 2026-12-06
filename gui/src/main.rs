@@ -68,7 +68,10 @@ impl Page {
         let t = SharedString::from(r.text.clone());
         let v = r.variant;
         match r.kind.as_str() {
-            "page" => div().flex().flex_col().gap_6().p_6().w_full().children(self.kids(i, window, cx)).into_any_element(),
+            "page" => div()
+                .flex().justify_center().w_full()
+                .child(div().flex().flex_col().gap_6().p_6().w_full().max_w(px(768.)).children(self.kids(i, window, cx)))
+                .into_any_element(),
             "nav" => div()
                 .flex().items_center().gap_6().px_4().py_3().rounded_lg()
                 .bg(rgb(if v == 1 { INK } else { 0xffffff }))
@@ -114,7 +117,8 @@ impl Page {
             }
             "button" => {
                 let b = Button::new(("record", i)).label(t);
-                match v { 0 => b.primary(), 2 => b.danger(), 3 => b.ghost(), _ => b }.into_any_element()
+                let b = match v { 0 => b.primary(), 2 => b.danger(), 3 => b.ghost(), _ => b };
+                div().flex().child(b).into_any_element()          // its own width, not the container's
             }
             "input" | "textarea" => {
                 let state = self
