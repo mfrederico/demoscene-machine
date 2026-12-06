@@ -171,6 +171,9 @@ impl Render for Page {
         };
         // the title bar gives the window its close / maximise buttons and a place to drag it by
         div().size_full().flex().flex_col().bg(rgb(0xf8fafc))
+            // a family with separate bold files: the desktop's default (Ubuntu) is one variable
+            // font, and GPUI drew every weight of it as regular
+            .font_family(std::env::var("RECORDS_FONT").unwrap_or_else(|_| "Noto Sans".into()))
             .child(TitleBar::new().child(div().text_sm().child(format!("UI records: {}", self.recs.len()))))
             .child(div().id("page").flex_1().overflow_y_scrollbar().child(body))
     }
