@@ -1,0 +1,37 @@
+page	0	0	0	
+nav	0	1	0	Kitchen sink
+link	1	0	0	kitchen-sink
+link	1	0	0	kitchen-sink-layout
+link	1	0	0	kitchen-sink-data
+nav	0	0	0	nav, light (the dark one is above)
+card	0	0	0	
+heading	6	1	0	Headings and text
+text	6	2	0	heading: big, medium, small. text: normal, muted, small.
+heading	6	0	0	Heading, big
+heading	6	1	0	Heading, medium
+heading	6	2	0	Heading, small
+text	6	0	0	Text, normal
+text	6	1	0	Text, muted
+text	6	2	0	Text, small
+card	0	0	0	
+heading	15	1	0	Buttons, links, badges
+text	15	2	0	button: primary, secondary, danger, ghost. link: normal, muted. badge: grey, green, amber, red.
+row	15	0	0	
+button	18	0	0	Primary
+button	18	1	0	Secondary
+button	18	2	0	Danger
+button	18	3	0	Ghost
+row	15	0	0	
+link	23	0	0	Link
+link	23	1	0	Muted link
+badge	23	0	0	Grey
+badge	23	1	0	Green
+badge	23	2	0	Amber
+badge	23	3	0	Red
+card	0	0	0	
+heading	30	1	0	Alerts
+text	30	2	0	alert: info, success, warning, error.
+alert	30	0	0	Info alert
+alert	30	1	0	Success alert
+alert	30	2	0	Warning alert
+alert	30	3	0	Error alert

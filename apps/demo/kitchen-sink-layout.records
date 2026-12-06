@@ -1,0 +1,37 @@
+page	0	0	0	
+nav	0	1	0	Kitchen sink
+link	1	0	0	kitchen-sink
+link	1	0	0	kitchen-sink-layout
+link	1	0	0	kitchen-sink-data
+card	0	0	0	
+heading	5	1	0	Layout
+text	5	2	0	row: start, between, end. grid: 1 to 4 columns. stack: tight, normal, loose. card: plain, raised. divider.
+row	5	0	0	
+badge	8	0	0	row, start
+badge	8	0	0	second
+row	5	1	0	
+badge	11	0	0	row, between
+badge	11	0	0	second
+row	5	2	0	
+badge	14	0	0	row, end
+badge	14	0	0	second
+grid	5	2	0	
+card	17	0	0	
+text	18	2	0	grid cell
+card	17	0	0	
+text	20	2	0	grid cell
+card	17	0	0	
+text	22	2	0	grid cell
+divider	5	0	0	
+card	5	1	0	
+text	25	2	0	card, raised
+card	0	0	0	
+heading	27	1	0	Lists, pictures, avatars
+text	27	2	0	list: plain, divided. image: wide, square, tall. avatar: small, large.
+list	27	1	0	
+item	30	0	0	List item one
+item	30	0	0	List item two
+row	27	0	0	
+avatar	33	0	0	SM
+avatar	33	1	0	LG
+image	33	1	0	image placeholder

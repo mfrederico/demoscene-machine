@@ -22,6 +22,12 @@
 //!
 //!     cargo run --release -- /dev/shm/ui_records.txt
 //!
+//! Given a folder instead of a file, it shows an app: every `name.records` file in the folder is a
+//! page, the title bar lists them, and a link whose words are the name of a page opens that page
+//! ("Page 1" opens page1.records). It starts on `main`. Pages can be added while it runs.
+//!
+//!     cargo run --release -- apps/demo
+//!
 //! Rows are stored by table name in ~/.local/share/records-view/data.db (or $RECORDS_DB).
 
 use gpui_kit::component::{
@@ -36,7 +42,7 @@ use gpui_kit::component::{
     separator::Separator,
     tag::Tag,
 };
-use gpui_kit::component::{IndexPath, TitleBar};
+use gpui_kit::component::{IndexPath, Sizable, TitleBar};
 use gpui_kit::*;
 use std::{
     collections::{HashMap, HashSet},
@@ -72,6 +78,8 @@ fn load(path: &str) -> Vec<Rec> {
 
 struct Page {
     path: String,
+    pages: Vec<String>,        // an app folder's pages; empty when showing a single file
+    current: String,
     recs: Vec<Rec>,
     inputs: HashMap<usize, Entity<InputState>>,
     selects: HashMap<usize, (Vec<SharedString>, Entity<SelectState<Vec<SharedString>>>)>,
@@ -180,7 +188,39 @@ const BORDER: u32 = 0xcbd5e1;
 const MUTED: u32 = 0x64748b;
 const INK: u32 = 0x0f172a;
 
+/// How a page is named in a link: "Page 1" and "page-1" both mean page1.
+fn slug(s: &str) -> String {
+    s.chars().filter(|c| c.is_alphanumeric()).flat_map(|c| c.to_lowercase()).collect()
+}
+
 impl Page {
+    /// The record file on show: the path itself, or the current page of an app folder.
+    fn file(&self) -> String {
+        if std::path::Path::new(&self.path).is_dir() { format!("{}/{}.records", self.path, self.current) } else { self.path.clone() }
+    }
+
+    fn list_pages(&self) -> Vec<String> {
+        let mut out: Vec<String> = std::fs::read_dir(&self.path).into_iter().flatten().flatten()
+            .filter_map(|e| e.file_name().to_string_lossy().strip_suffix(".records").map(str::to_string))
+            .collect();
+        out.sort_by_key(|n| (n != "main", n.clone()));
+        out
+    }
+
+    /// The page a link with these words opens, if the app has one.
+    fn target(&self, words: &str) -> Option<String> {
+        self.pages.iter().find(|p| slug(p) == slug(words)).cloned()
+    }
+
+    fn go(&mut self, page: String, cx: &mut Context<Self>) {
+        self.current = page;
+        self.recs.clear();                                    // the next tick loads the new page
+        self.inputs.clear();
+        self.selects.clear();
+        self.checks.clear();
+        cx.notify();
+    }
+
     /// The rows behind a table or an address that is read from, by record number.
     fn rows_of(&self, rec: usize) -> Vec<Row> {
         if self.recs[rec].kind != "api" {
@@ -569,7 +609,13 @@ impl Page {
                 }
                 list.into_any_element()
             }
-            "link" => div().text_sm().font_weight(FontWeight::MEDIUM).text_color(rgb(if v == 0 { 0x4f46e5 } else { MUTED })).child(t).into_any_element(),
+            "link" => {
+                let d = div().id(("link", i)).text_sm().font_weight(FontWeight::MEDIUM).text_color(rgb(if v == 0 { 0x4f46e5 } else { MUTED })).child(t);
+                match self.target(&r.text) {                  // a link named after a page of this app opens it
+                    Some(page) => d.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| this.go(page.clone(), cx))).into_any_element(),
+                    None => d.into_any_element(),
+                }
+            }
             "badge" => match v { 1 => Tag::success(), 2 => Tag::warning(), 3 => Tag::danger(), _ => Tag::secondary() }.child(t).into_any_element(),
             "item" => div().py_2().text_sm().text_color(rgb(0x334155)).border_b_1().border_color(rgb(0xe2e8f0)).child(t).into_any_element(),
             "image" => div().flex().items_center().justify_center().h_40().rounded_lg().bg(rgb(0xe2e8f0)).text_sm().text_color(rgb(MUTED)).child(t).into_any_element(),
@@ -599,7 +645,15 @@ impl Render for Page {
             // a family with separate bold files: the desktop's default (Ubuntu) is one variable
             // font, and GPUI drew every weight of it as regular
             .font_family(std::env::var("RECORDS_FONT").unwrap_or_else(|_| "Noto Sans".into()))
-            .child(TitleBar::new().child(div().text_sm().child(format!("UI records: {}", self.recs.len()))))
+            .child(TitleBar::new().child(
+                div().flex().items_center().gap_1().text_sm()
+                    .children(self.pages.clone().into_iter().map(|p| {
+                        let b = Button::new(SharedString::from(format!("page-{p}"))).label(p.clone()).small();
+                        let b = if p == self.current { b.primary() } else { b.ghost() };
+                        b.on_click(cx.listener(move |this, _, _, cx| this.go(p.clone(), cx)))
+                    }))
+                    .child(div().pl_2().text_color(rgb(MUTED)).child(format!("{} records", self.recs.len()))),
+            ))
             .children((!self.last.is_empty()).then(|| {
                 div().px_4().py_1().bg(rgb(0xe2e8f0)).text_xs().text_color(rgb(0x334155)).child(self.last.clone())
             }))
@@ -626,7 +680,15 @@ fn main() {
                     loop {
                         cx.background_executor().timer(Duration::from_millis(100)).await;
                         let alive = this.update(cx, |page: &mut Page, cx| {
-                            let now = load(&page.path);
+                            let pages = if std::path::Path::new(&page.path).is_dir() { page.list_pages() } else { vec![] };
+                            if pages != page.pages {
+                                if !pages.is_empty() && !pages.contains(&page.current) {
+                                    page.current = pages[0].clone();
+                                }
+                                page.pages = pages;
+                                cx.notify();
+                            }
+                            let now = load(&page.file());
                             if now != page.recs {
                                 if now.len() < page.recs.len() {
                                     page.inputs.clear();
@@ -646,7 +708,7 @@ fn main() {
                 })
                 .detach();
                 let (tx, rx) = mpsc::channel();
-                Page { path, recs: vec![], inputs: HashMap::new(), selects: HashMap::new(), checks: HashMap::new(), db: open_db(),
+                Page { path, pages: vec![], current: "main".into(), recs: vec![], inputs: HashMap::new(), selects: HashMap::new(), checks: HashMap::new(), db: open_db(),
                        fetched: HashMap::new(), pictures: HashMap::new(), asked: HashMap::new(), flying: HashSet::new(),
                        allowed: HashSet::new(), blocked: HashSet::new(), last: String::new(), changed: Instant::now(), tx, rx }
             })
