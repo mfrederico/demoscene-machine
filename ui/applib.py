@@ -13,7 +13,14 @@ and five more kinds. With them the model describes a small working tool, not a p
               ref = the field the control fills in
     save      a button; ref = the form whose values it stores as a new row
     rows      every row of a table (ref = the table); variant 1 adds a delete button per row
-    stat      a number worked out from the data: count of a table, sum or average of a number field
+    stat      a figure from the data: count of a table, sum or average of a number field, or
+              (variant 3) the value of a field in the newest row
+    api       an HTTP address the tool talks to (words = the URL); goes under the page and holds
+              fields like a table. Variants 0-2 fetch JSON (once, every 2 s, every 10 s): the
+              fields name the keys to read (`lease.owner` reaches inside), and lists and figures
+              can show them. Variant 3 sends: a form that refers to it posts its controls as JSON
+              when its save button is pressed.
+    picture   an image loaded from a URL (words = the URL); variant 1 reloads it every 2 seconds
 
 Nothing here is code. The runtime that stores rows and redraws lists is fixed and lives in the
 viewer (gui/); the records only wire it up. The CPU checks every wire as it arrives: a control
@@ -27,15 +34,18 @@ KINDS = ui.KINDS + [
     ("table", True, 1, ("field",), True),
     ("field", False, 5, None, True),       # text, number, date, yes/no, choice
     ("rows", False, 2, None, False),       # plain, with delete buttons
-    ("stat", False, 3, None, True),        # count, sum, average; text = label
+    ("stat", False, 4, None, True),        # count, sum, average, value of a field; text = label
     ("save", False, 2, None, True),        # primary, secondary; text = label
+    ("api", True, 4, ("field",), True),    # GET once, GET every 2 s, GET every 10 s, POST; text = URL
+    ("picture", False, 2, None, True),     # once, every 2 s; text = URL
 ]
+POST = 3
 NAMES = [k[0] for k in KINDS]
 KIND = {n: i for i, n in enumerate(NAMES)}
 END = len(KINDS)
 N_KIND, N_PARENT, N_VARIANT, N_REF = 32, 64, 8, 64
 assert END < N_KIND
-ONLY_IN = {"option": "select", "item": "list", "field": "table", "table": "page"}
+ONLY_IN = {"option": ("select",), "item": ("list",), "field": ("table", "api"), "table": ("page",), "api": ("page",)}
 FIELD_T = ["text", "number", "date", "yes/no", "choice"]
 TEXT, NUMBER, DATE, YESNO, CHOICE = range(5)
 
@@ -71,7 +81,7 @@ def validate(records, kind, parent, variant, ref):
     if parent >= k:
         return BAD_PARENT
     pname, pcont, _, holds, _ = KINDS[records[parent][0]]
-    if name == "page" or not pcont or (holds and name not in holds) or (name in ONLY_IN and pname != ONLY_IN[name]) \
+    if name == "page" or not pcont or (holds and name not in holds) or (name in ONLY_IN and pname not in ONLY_IN[name]) \
             or (holds is None and name in ("option", "item", "field")):
         return BAD_NESTING
     if variant >= KINDS[kind][2]:
@@ -79,8 +89,10 @@ def validate(records, kind, parent, variant, ref):
     if ref >= k:
         return BAD_REF
     rname = NAMES[records[ref][0]] if ref else None
+    if rname == "api":                                      # an address is either read from or sent to
+        rname = "sink" if records[ref][2] == POST else "table"
     if name == "form":
-        return OK if rname in (None, "table") else BAD_REF
+        return OK if rname in (None, "table", "sink") and (rname != "table" or NAMES[records[ref][0]] == "table") else BAD_REF
     if name in ("input", "textarea", "select", "checkbox"):
         if not ref:
             return OK
@@ -93,9 +105,9 @@ def validate(records, kind, parent, variant, ref):
     if name == "stat":
         if variant == 0:
             return OK if rname == "table" else BAD_REF
-        if rname != "field":
+        if rname != "field" or (records[records[ref][1]][0] == KIND["api"] and records[records[ref][1]][2] == POST):
             return BAD_REF
-        return OK if records[ref][2] == NUMBER else BAD_TYPE
+        return OK if variant == 3 or records[ref][2] == NUMBER else BAD_TYPE
     if name == "save":
         return OK if rname == "form" and records[ref][3] else BAD_REF
     return OK if not ref else BAD_REF

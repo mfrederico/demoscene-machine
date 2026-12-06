@@ -5,7 +5,9 @@ rows, and the list of rows. The request states every table, field, control and l
 fixed rules decide the rest (which control goes with which field type), so there is one right
 answer and it can be scored.
 
-About a third of the examples are plain pages from ui/ui_gen.py, so one model does both.
+Some tools talk to HTTP addresses instead (`console`): they show what an address returns and send
+what a form holds. About a quarter of the examples are plain pages from ui/ui_gen.py, so one model
+does all three.
 
     python ui/app_gen.py --show 3        # print a request and its records
     python ui/app_gen.py --check 2000    # every generated tool passes the validator
@@ -146,14 +148,113 @@ def tool(rng):
     return "Build this tool. " + req, b.recs
 
 
-def example(seed, p_page=0.3):
+# ---------------------------------------------------------------------- tools that talk to HTTP addresses
+
+HOSTS = ["http://127.0.0.1:7777", "http://127.0.0.1:8080", "http://localhost:3000", "http://localhost:8000", "http://127.0.0.1:5000",
+         "http://localhost:9090", "http://192.168.1.20:8123", "http://nas.local:5001", "https://api.example.com", "https://status.example.org/v1",
+         "http://printer.local", "http://localhost:11434", "http://127.0.0.1:9200", "https://hooks.example.net"]
+# what an address returns: path, title, keys (name, type)
+READS = [("/status", "Status", [("state", T), ("frames", N), ("paused", Y), ("lease.owner", T), ("screen.scale", N), ("steps", N), ("error", T)]),
+         ("/health", "Health", [("ok", Y), ("uptime", N), ("version", T), ("load", N)]),
+         ("/api/jobs", "Jobs", [("id", N), ("name", T), ("state", T), ("progress", N), ("owner", T), ("failed", Y)]),
+         ("/metrics", "Metrics", [("cpu", N), ("memory.used", N), ("memory.free", N), ("requests", N), ("errors", N)]),
+         ("/api/sensors", "Sensors", [("room", T), ("temp_c", N), ("humidity", N), ("battery", N), ("online", Y)]),
+         ("/queue", "Queue", [("depth", N), ("oldest_s", N), ("workers", N), ("stalled", Y)]),
+         ("/api/devices", "Devices", [("name", T), ("ip", T), ("last_seen", T), ("online", Y), ("signal", N)]),
+         ("/v1/models", "Models", [("name", T), ("size", N), ("loaded", Y), ("family", T)]),
+         ("/api/builds", "Builds", [("branch", T), ("commit", T), ("passed", Y), ("seconds", N), ("author", T)]),
+         ("/printer/state", "Printer", [("status", T), ("nozzle.temp", N), ("bed.temp", N), ("progress", N), ("printing", Y)]),
+         ("/api/users", "Users", [("login", T), ("email", T), ("admin", Y), ("posts", N)]),
+         ("/weather/now", "Weather", [("summary", T), ("temp_c", N), ("wind.speed", N), ("raining", Y)])]
+# what an address accepts: path, title, verb for the button, keys
+SENDS = [("/step", "Send a step", "Send", [("do", C, ["click", "move", "type", "press"]), ("x", N), ("y", N), ("text", T), ("button", C, ["left", "right", "middle"])]),
+         ("/lease", "Take the lease", "Take lease", [("agent", T), ("ttl", N), ("note", T)]),
+         ("/release", "Release the lease", "Release", [("agent", T)]),
+         ("/clipboard", "Set the clipboard", "Set", [("text", T, None, True)]),
+         ("/api/jobs", "Start a job", "Start", [("name", T), ("priority", C, ["low", "normal", "high"]), ("dry_run", Y), ("retries", N)]),
+         ("/notify", "Send a notice", "Notify", [("title", T), ("body", T, None, True), ("urgent", Y)]),
+         ("/api/lights", "Set the lights", "Apply", [("room", T), ("on", Y), ("level", N), ("scene", C, ["day", "evening", "night"])]),
+         ("/print", "Print a label", "Print", [("text", T), ("copies", N), ("size", C, ["small", "wide"])]),
+         ("/api/messages", "Post a message", "Post", [("channel", T), ("text", T, None, True), ("pin", Y)]),
+         ("/restart", "Restart the service", "Restart", [("service", T), ("force", Y)]),
+         ("/api/tickets", "Open a ticket", "Open", [("subject", T), ("details", T, None, True), ("severity", C, ["low", "high"])])]
+SHOTS = ["/screenshot", "/screenshot?scale=0.5", "/camera/front.jpg", "/snapshot.png", "/graph.png", "/preview"]
+EVERY = ["once", "every 2 seconds", "every 10 seconds"]
+
+
+def console(rng):
+    b = Build()
+    host = rng.choice(HOSTS)
+    reads = rng.sample(READS, rng.choice([0, 1, 1, 1, 2]))
+    sends = rng.sample(SENDS, rng.choice([0, 1, 1, 2, 3]) if reads else rng.choice([1, 2]))
+    data, got, put = [], [], []
+    describe = lambda fields: ", ".join(
+        f[0] + " (" + (KIND_OF[f[1]] if f[1] != C else "choice of " + ", ".join(f[2])) + ("" if len(f) < 4 else ", long") + ")" for f in fields)
+    for path, title, pool in reads:                             # the addresses come first: everything else refers to them
+        fields, how = rng.sample(pool, rng.randint(2, min(5, len(pool)))), rng.randrange(3)
+        a = b.add("api", 0, how, host + path)
+        got.append((path, title, fields, a, [b.add("field", a, f[1], f[0]) for f in fields]))
+        data.append(f"read {host + path} {EVERY[how]}, keys {describe(fields)}")
+    for path, title, verb, pool in sends:
+        fields = rng.sample(pool, rng.randint(1, min(4, len(pool))))
+        a = b.add("api", 0, al.POST, host + path)
+        put.append((path, title, verb, fields, a, [b.add("field", a, f[1], f[0]) for f in fields]))
+        data.append(f"send to {host + path}, keys {describe(fields)}")
+    req = "Addresses: " + "; ".join(data) + "."
+    if rng.random() < 0.4:
+        dark, brand = rng.random() < 0.5, rng.choice(pg.BRANDS)
+        b.add("nav", 0, int(dark), brand)
+        req += f' A {"dark" if dark else "light"} nav bar for "{brand}".'
+    if rng.random() < 0.4:
+        shot, live = host + rng.choice(SHOTS), rng.random() < 0.6
+        b.add("picture", 0, int(live), shot)
+        req += f' A picture from {shot}{", reloaded every 2 seconds" if live else ""}.'
+    for path, title, fields, a, ids in got:
+        if rng.random() < 0.5:
+            b.add("heading", 0, 1, title)
+            req += f' A heading "{title}".'
+        shown = rng.sample(list(zip(fields, ids)), rng.randint(1, min(4, len(fields))))
+        if rng.random() < 0.75:                                 # the values as figures
+            g = b.add("grid", 0, len(shown) - 1)
+            parts = []
+            for f, i in shown:
+                c = b.add("card", g, 0)
+                v = rng.choice([1, 2, 3, 3]) if f[1] == N else 3
+                label = f[0].split(".")[-1].replace("_", " ").capitalize() if v == 3 else rng.choice(STAT_SUM if v == 1 else STAT_AVG).format(f[0])
+                b.add("stat", c, v, label, i)
+                parts.append(f'{["", "sum", "average", "value"][v]} of {f[0]} labelled "{label}"')
+            req += f" A {len(shown)}-column grid of plain cards, one figure in each, from {path}: " + "; ".join(parts) + "."
+        if rng.random() < 0.5:
+            c = b.add("card", 0, 0)
+            b.add("rows", c, 0, "", a)
+            req += f" A plain card with the list of what {path} returns."
+    side = len(put) == 2 and rng.random() < 0.4
+    top = b.add("grid", 0, 1) if side else 0
+    if side:
+        req += " Beside each other in a 2-column grid:"
+    for path, title, verb, fields, a, ids in put:
+        raised = rng.random() < 0.5
+        c = b.add("card", top, int(raised))
+        b.add("heading", c, 1, title)
+        form = b.add("form", c, 0, "", a)
+        for f, i in zip(fields, ids):
+            control(b, form, f, i)
+        r = b.add("row", form, 2)
+        sv = rng.choice([0, 0, 1])
+        b.add("save", r, sv, verb, form)
+        req += (f' A {"raised" if raised else "plain"} card titled "{title}" holding a form that sends to {path}, asking for '
+                + ", ".join(f[0] for f in fields) + f', with a {"primary" if sv == 0 else "secondary"} save button "{verb}" at the right.')
+    return "Build this tool. " + req, b.recs
+
+
+def example(seed, p_page=0.25, p_console=0.35):
     """-> (request, records). records = [(kind name, parent, variant, ref, words)], record 0 is the page."""
     rng = random.Random(seed)
     if rng.random() < p_page:
         req, recs = pg.page(seed)
         return req, [(n, p, v, 0, t) for n, p, v, t in recs]
     while True:
-        req, recs = tool(rng)
+        req, recs = (console if rng.random() < p_console else tool)(rng)
         if len(recs) <= 60:
             return req, recs
 
@@ -175,14 +276,15 @@ if __name__ == "__main__":
     ap.add_argument("--show", type=int, default=None)
     ap.add_argument("--check", type=int, default=0)
     ap.add_argument("--stream", type=int, default=None)
+    ap.add_argument("--console", type=float, default=0.35, help="share of tools that talk to HTTP addresses (1 = only those)")
     ap.add_argument("--out", default="/dev/shm/ui_records.txt")
     a = ap.parse_args()
     if a.show is not None:
-        req, recs = example(a.show, 0.0)
+        req, recs = example(a.show, 0.0, a.console)
         print(req + "\n\n" + listing(recs))
     if a.check:
         n = [len(check(example(s)[1]).records) for s in range(a.check)]
         print(f"{a.check} examples valid; records min {min(n)} mean {sum(n) / len(n):.1f} max {max(n)}")
     if a.stream is not None:
-        pathlib.Path(a.out).write_text(check(example(a.stream, 0.0)[1]).stream())
+        pathlib.Path(a.out).write_text(check(example(a.stream, 0.0, a.console)[1]).stream())
         print("wrote", a.out)

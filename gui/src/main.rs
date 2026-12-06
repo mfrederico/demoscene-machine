@@ -11,6 +11,15 @@
 //! save button's form, a list's table) are run by the small fixed runtime here: rows are kept in
 //! an SQLite file and every list and figure is redrawn from it. Nothing the model produces is code.
 //!
+//! `api` records are HTTP addresses. The runtime fetches the ones that are read from (once or on
+//! a timer) and posts a form's values to the ones that are sent to. Three rules, none of them in
+//! the model's hands:
+//!   - this computer (localhost) may be contacted freely; any other host is named in a bar at the
+//!     top of the window and nothing is sent to it until Allow is pressed;
+//!   - keys never appear in records. ~/.config/records-view/keys holds lines `host:port file`,
+//!     and a request to that host carries `Authorization: Bearer <contents of file>`;
+//!   - only http and https, and nothing but GET for reading and a JSON POST for sending.
+//!
 //!     cargo run --release -- /dev/shm/ui_records.txt
 //!
 //! Rows are stored by table name in ~/.local/share/records-view/data.db (or $RECORDS_DB).
@@ -29,7 +38,12 @@ use gpui_kit::component::{
 };
 use gpui_kit::component::{IndexPath, TitleBar};
 use gpui_kit::*;
-use std::{collections::HashMap, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    io::Read,
+    sync::{Arc, mpsc},
+    time::{Duration, Instant},
+};
 
 #[derive(Clone, PartialEq)]
 struct Rec {
@@ -63,6 +77,80 @@ struct Page {
     selects: HashMap<usize, (Vec<SharedString>, Entity<SelectState<Vec<SharedString>>>)>,
     checks: HashMap<usize, bool>,
     db: rusqlite::Connection,
+    // the HTTP side: what each address last returned, when it was last asked, what is in flight
+    fetched: HashMap<String, Vec<serde_json::Value>>,
+    pictures: HashMap<String, Arc<RenderImage>>,
+    asked: HashMap<String, Instant>,
+    flying: HashSet<String>,
+    allowed: HashSet<String>,
+    blocked: HashSet<String>,
+    last: String,
+    tx: mpsc::Sender<Msg>,
+    rx: mpsc::Receiver<Msg>,
+}
+
+enum Msg {
+    Json(String, Result<Vec<u8>, String>),
+    Picture(String, Result<Arc<RenderImage>, String>),
+    Sent(String),
+}
+
+/// `host:port` of a URL, and whether it is this computer.
+fn host_of(url: &str) -> Option<(String, bool)> {
+    let rest = url.strip_prefix("http://").or_else(|| url.strip_prefix("https://"))?;
+    let hp = rest.split(['/', '?', '#']).next()?.to_lowercase();
+    let name = hp.rsplit_once(':').map(|(h, _)| h).unwrap_or(&hp).trim_matches(['[', ']']).to_string();
+    let local = matches!(name.as_str(), "localhost" | "127.0.0.1" | "::1");
+    (!hp.is_empty()).then_some((hp, local))
+}
+
+/// The key the user has filed for this host, if any (see the top of this file).
+fn key_for(hostport: &str) -> Option<String> {
+    let home = std::env::var("HOME").ok()?;
+    let list = std::fs::read_to_string(format!("{home}/.config/records-view/keys")).ok()?;
+    let file = list.lines().find_map(|l| {
+        let (h, f) = l.trim().split_once(char::is_whitespace)?;
+        (h == hostport).then(|| f.trim().to_string())
+    })?;
+    Some(std::fs::read_to_string(file).ok()?.trim().to_string())
+}
+
+fn request(url: &str, body: Option<String>) -> Result<(u16, Vec<u8>), String> {
+    let (hostport, _) = host_of(url).ok_or("not an http address")?;
+    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(8)).redirects(0).build();
+    let mut r = agent.request(if body.is_some() { "POST" } else { "GET" }, url);
+    if let Some(k) = key_for(&hostport) {
+        r = r.set("Authorization", &format!("Bearer {k}"));
+    }
+    let resp = match body {
+        Some(b) => r.set("Content-Type", "application/json").send_string(&b),
+        None => r.call(),
+    };
+    let resp = match resp {
+        Ok(r) | Err(ureq::Error::Status(_, r)) => r,
+        Err(e) => return Err(e.to_string()),
+    };
+    let (code, mut buf) = (resp.status(), vec![]);
+    resp.into_reader().take(32 << 20).read_to_end(&mut buf).map_err(|e| e.to_string())?;
+    Ok((code, buf))
+}
+
+/// The value at a dotted key (`lease.owner`) as the text a cell shows.
+fn value_at(v: &serde_json::Value, key: &str) -> String {
+    let mut v = v;
+    for part in key.split('.') {
+        match v.get(part) {
+            Some(x) => v = x,
+            None => return String::new(),
+        }
+    }
+    match v {
+        serde_json::Value::Null => String::new(),
+        serde_json::Value::Bool(b) => if *b { "yes".into() } else { "no".into() },
+        serde_json::Value::String(s) => s.clone(),
+        serde_json::Value::Number(n) => n.as_f64().map(number).unwrap_or_else(|| n.to_string()),
+        other => other.to_string().chars().take(60).collect(),
+    }
 }
 
 type Row = (i64, HashMap<String, String>);
@@ -92,6 +180,110 @@ const MUTED: u32 = 0x64748b;
 const INK: u32 = 0x0f172a;
 
 impl Page {
+    /// The rows behind a table or an address that is read from, by record number.
+    fn rows_of(&self, rec: usize) -> Vec<Row> {
+        if self.recs[rec].kind != "api" {
+            return self.rows(&self.recs[rec].text);
+        }
+        let keys: Vec<String> = (1..self.recs.len())
+            .filter(|&c| self.recs[c].parent == rec && self.recs[c].kind == "field")
+            .map(|c| self.recs[c].text.clone())
+            .collect();
+        let got = self.fetched.get(&self.recs[rec].text).map(|v| v.as_slice()).unwrap_or(&[]);
+        got.iter().enumerate().map(|(n, v)| (n as i64, keys.iter().map(|k| (k.clone(), value_at(v, k))).collect())).collect()
+    }
+
+    /// May this address be contacted? Anything not on this computer waits for the user.
+    fn may(&self, url: &str) -> bool {
+        match host_of(url) {
+            Some((hp, local)) => (local || self.allowed.contains(&hp)) && !self.blocked.contains(&hp),
+            None => false,
+        }
+    }
+
+    /// Hosts some record wants to reach that the user has not yet decided about.
+    fn waiting(&self) -> Vec<String> {
+        let mut out: Vec<String> = vec![];
+        for r in self.recs.iter().filter(|r| matches!(r.kind.as_str(), "api" | "picture")) {
+            if let Some((hp, local)) = host_of(&r.text) {
+                if !local && !self.allowed.contains(&hp) && !self.blocked.contains(&hp) && !out.contains(&hp) {
+                    out.push(hp);
+                }
+            }
+        }
+        out
+    }
+
+    /// Ten times a second: take in what has come back, and ask again where an address is due.
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        while let Ok(msg) = self.rx.try_recv() {
+            match msg {
+                Msg::Json(url, got) => {
+                    self.flying.remove(&url);
+                    match got.map(|b| serde_json::from_slice::<serde_json::Value>(&b)) {
+                        Ok(Ok(serde_json::Value::Array(a))) => { self.fetched.insert(url, a); }
+                        Ok(Ok(v)) => { self.fetched.insert(url, vec![v]); }
+                        Ok(Err(e)) => self.last = format!("{url}: not JSON ({e})"),
+                        Err(e) => self.last = format!("{url}: {e}"),
+                    }
+                }
+                Msg::Picture(url, got) => {
+                    self.flying.remove(&url);
+                    match got {
+                        Ok(p) => {
+                            if let Some(old) = self.pictures.insert(url, p) {
+                                cx.drop_image(old, None);       // or every reload stays in the texture atlas
+                            }
+                        }
+                        Err(e) => self.last = format!("{url}: {e}"),
+                    }
+                }
+                Msg::Sent(what) => {
+                    self.last = what;
+                    self.asked.clear();                       // something changed over there: read everything again
+                }
+            }
+            cx.notify();
+        }
+        let now = Instant::now();
+        let wants: Vec<(String, bool, Option<u64>)> = self.recs.iter().filter_map(|r| match (r.kind.as_str(), r.variant) {
+            ("api", 0) => Some((r.text.clone(), false, None)),
+            ("api", 1) => Some((r.text.clone(), false, Some(2))),
+            ("api", 2) => Some((r.text.clone(), false, Some(10))),
+            ("picture", v) => Some((r.text.clone(), true, (v == 1).then_some(2))),
+            _ => None,
+        }).collect();
+        for (url, picture, every) in wants {
+            let due = match (self.asked.get(&url), every) {
+                (None, _) => true,
+                (Some(t), Some(s)) => now.duration_since(*t) >= Duration::from_secs(s),
+                (Some(_), None) => false,
+            };
+            if !due || self.flying.contains(&url) || !self.may(&url) {
+                continue;
+            }
+            self.asked.insert(url.clone(), now);
+            self.flying.insert(url.clone());
+            let tx = self.tx.clone();
+            std::thread::spawn(move || {
+                let got = request(&url, None).and_then(|(code, b)| if code < 300 { Ok(b) } else { Err(format!("answered {code}")) });
+                // a picture is decoded here, off the window's thread, so the new one can replace the old
+                // in one frame (decoding in the window left a gap that collapsed the page and lost the scroll position)
+                let msg = if picture {
+                    let decoded = got.and_then(|b| {
+                        let mut px = image::load_from_memory(&b).map_err(|e| e.to_string())?.into_rgba8();
+                        px.pixels_mut().for_each(|p| p.0.swap(0, 2));      // the window wants BGRA
+                        Ok(Arc::new(RenderImage::new(vec![image::Frame::new(px)])))
+                    });
+                    Msg::Picture(url, decoded)
+                } else {
+                    Msg::Json(url, got)
+                };
+                tx.send(msg).ok();
+            });
+        }
+    }
+
     fn rows(&self, table: &str) -> Vec<Row> {
         let mut out: Vec<Row> = vec![];
         let Ok(mut q) = self.db.prepare(
@@ -147,6 +339,35 @@ impl Page {
             };
             values.push((c, field, value));
         }
+        if self.recs[table].kind == "api" {
+            // the form sends: its values go to the address as one JSON object, typed by the fields
+            let url = self.recs[table].text.clone();
+            if !self.may(&url) {
+                self.last = format!("{url}: not allowed");
+                return cx.notify();
+            }
+            let mut body = serde_json::Map::new();
+            for (c, field, value) in &values {
+                let v = value.trim();
+                let json = match self.recs[self.recs[*c].refr].variant {
+                    1 => match v.parse::<f64>() { Ok(x) => serde_json::json!(x), Err(_) => continue },
+                    3 => serde_json::json!(v == "yes"),
+                    _ if v.is_empty() => continue,
+                    _ => serde_json::json!(v),
+                };
+                body.insert(field.clone(), json);
+            }
+            let (tx, body) = (self.tx.clone(), serde_json::Value::Object(body).to_string());
+            self.last = format!("sending to {url} ...");
+            std::thread::spawn(move || {
+                let said = match request(&url, Some(body)) {
+                    Ok((code, b)) => format!("{url} answered {code}: {}", String::from_utf8_lossy(&b).chars().take(90).collect::<String>()),
+                    Err(e) => format!("{url}: {e}"),
+                };
+                tx.send(Msg::Sent(said)).ok();
+            });
+            return cx.notify();
+        }
         if !values.iter().any(|(c, _, v)| !v.trim().is_empty() && !matches!(self.recs[*c].kind.as_str(), "select" | "checkbox")) {
             return;                                           // nothing typed: not a row
         }
@@ -168,7 +389,7 @@ impl Page {
 
     fn kids(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let ids: Vec<usize> = (1..self.recs.len())
-            .filter(|&c| self.recs[c].parent == i && !matches!(self.recs[c].kind.as_str(), "table" | "field" | "option"))
+            .filter(|&c| self.recs[c].parent == i && !matches!(self.recs[c].kind.as_str(), "table" | "field" | "option" | "api"))
             .collect();
         ids.into_iter().map(|c| self.node(c, window, cx)).collect()
     }
@@ -274,29 +495,37 @@ impl Page {
                 div().flex().child(if v == 0 { b.primary() } else { b }).into_any_element()
             }
             "stat" => {
-                // count of a table, or sum / average of a number field
+                // count of a table, sum / average of a number field, or the newest value of a field
                 let (table, field) = if v == 0 { (r.refr, None) } else { (self.recs[r.refr].parent, Some(self.recs[r.refr].text.clone())) };
-                let rows = self.rows(&self.recs[table].text);
+                let rows = self.rows_of(table);
                 let figure = match field {
-                    None => rows.len() as f64,
+                    None => number(rows.len() as f64),
+                    Some(f) if v == 3 => rows.last().and_then(|r| r.1.get(&f).cloned()).filter(|s| !s.is_empty()).unwrap_or_else(|| "-".into()),
                     Some(f) => {
                         let xs: Vec<f64> = rows.iter().filter_map(|r| r.1.get(&f)?.replace(',', "").parse().ok()).collect();
                         let sum: f64 = xs.iter().sum();
-                        if v == 1 || xs.is_empty() { sum } else { sum / xs.len() as f64 }
+                        number(if v == 1 || xs.is_empty() { sum } else { sum / xs.len() as f64 })
                     }
                 };
                 div().flex().flex_col().gap_1()
                     .child(div().text_sm().text_color(rgb(MUTED)).child(t))
-                    .child(div().text_3xl().font_weight(FontWeight::BOLD).text_color(rgb(INK)).child(number(figure)))
+                    .child(div().text_3xl().font_weight(FontWeight::BOLD).text_color(rgb(INK)).child(figure))
                     .into_any_element()
             }
+            "picture" => match self.pictures.get(&r.text) {
+                Some(p) => img(p.clone()).w_full().rounded_lg().into_any_element(),
+                None => div().flex().items_center().justify_center().h_40().rounded_lg().bg(rgb(0xe2e8f0)).text_sm().text_color(rgb(MUTED))
+                    .child(t).into_any_element(),
+            },
             "rows" => {
                 let table = r.refr;
                 let fields: Vec<(String, usize)> = (1..self.recs.len())
                     .filter(|&c| self.recs[c].parent == table && self.recs[c].kind == "field")
                     .map(|c| (self.recs[c].text.clone(), self.recs[c].variant))
                     .collect();
-                let rows = self.rows(&self.recs[table].text);
+                let rows = self.rows_of(table);
+                let live = self.recs[table].kind == "table";  // what an address returned is shown, not edited
+                let v = if live { v } else { 0 };
                 let line = || div().flex().items_center().gap_3().py_2().border_b_1().border_color(rgb(0xe2e8f0));
                 let mut list = div().flex().flex_col().text_sm().child(
                     line().font_weight(FontWeight::SEMIBOLD).text_color(rgb(MUTED))
@@ -310,7 +539,7 @@ impl Page {
                     let mut l = line().text_color(rgb(0x334155));
                     for (f, ftype) in &fields {
                         let value = cells.get(f).cloned().unwrap_or_default();
-                        l = l.child(if *ftype == 3 {
+                        l = l.child(if *ftype == 3 && live {
                             // a yes/no field is a live tick box: ticking it changes the stored row
                             let f = f.clone();
                             div().flex_1().child(
@@ -368,6 +597,18 @@ impl Render for Page {
             // font, and GPUI drew every weight of it as regular
             .font_family(std::env::var("RECORDS_FONT").unwrap_or_else(|_| "Noto Sans".into()))
             .child(TitleBar::new().child(div().text_sm().child(format!("UI records: {}", self.recs.len()))))
+            .children((!self.last.is_empty()).then(|| {
+                div().px_4().py_1().bg(rgb(0xe2e8f0)).text_xs().text_color(rgb(0x334155)).child(self.last.clone())
+            }))
+            .children(self.waiting().into_iter().map(|host| {
+                let (yes, no) = (host.clone(), host.clone());
+                div().flex().items_center().gap_3().px_4().py_2().bg(rgb(0xfef3c7)).text_sm()
+                    .child(div().flex_1().child(format!("This tool wants to contact {host}. Nothing has been sent to it.")))
+                    .child(Button::new(SharedString::from(format!("allow-{host}"))).primary().label("Allow")
+                        .on_click(cx.listener(move |this, _, _, cx| { this.allowed.insert(yes.clone()); cx.notify(); })))
+                    .child(Button::new(SharedString::from(format!("block-{host}"))).label("Block")
+                        .on_click(cx.listener(move |this, _, _, cx| { this.blocked.insert(no.clone()); cx.notify(); })))
+            }))
             .child(div().id("page").flex_1().overflow_y_scrollbar().child(body))
     }
 }
@@ -392,6 +633,7 @@ fn main() {
                                 page.recs = now;
                                 cx.notify();
                             }
+                            page.tick(cx);
                         });
                         if alive.is_err() {
                             break;
@@ -399,7 +641,10 @@ fn main() {
                     }
                 })
                 .detach();
-                Page { path, recs: vec![], inputs: HashMap::new(), selects: HashMap::new(), checks: HashMap::new(), db: open_db() }
+                let (tx, rx) = mpsc::channel();
+                Page { path, recs: vec![], inputs: HashMap::new(), selects: HashMap::new(), checks: HashMap::new(), db: open_db(),
+                       fetched: HashMap::new(), pictures: HashMap::new(), asked: HashMap::new(), flying: HashSet::new(),
+                       allowed: HashSet::new(), blocked: HashSet::new(), last: String::new(), tx, rx }
             })
         })
         .expect("Failed to open window");
