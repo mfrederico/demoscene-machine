@@ -62,7 +62,7 @@ def main():
     ap.add_argument("app", help="the app's folder (made if missing)")
     ap.add_argument("--model", default="Qwen/Qwen3.5-0.8B")
     ap.add_argument("--ckpt", default=str(ROOT / "ui/ckpt_chat2"))
-    ap.add_argument("--model-ckpt", default=str(ROOT / "ui/ckpt_model"), help="the data-model specialist, for /model")
+    ap.add_argument("--model-ckpt", default=str(ROOT / "ui/ckpt_model2"), help="the data-model specialist, for /model")
     ap.add_argument("--pace", type=float, default=0.02)
     ap.add_argument("--no-view", action="store_true")
     ap.add_argument("--say", action="append", default=[], help="a line to run as if typed (repeatable); then exit")
@@ -120,7 +120,7 @@ def main():
     NAME = re.compile(r"\b(?:keep track of|track of|tracker for|log of|list of|track|tracking|log|record|keep)\s+(?:(?:of|my|our|the|all|some)\s+)*"
                       r"(?!(?:with|for|so|that|when|it|them|each|every|what|how|who|which|where)\b)([a-z][a-z ]{1,28}?)\s*(?::|,|\.|;|\?|!| with\b| -|$)", re.I)
 
-    def settle(name, first):
+    def settle(name, first, given=None):
         """Call the page's own table what the person called it, and keep that name across rebuilds."""
         out, pin = app_dir / f"{name}.records", app_dir / f"{name}.table"
         recs = [l.split("\t") for l in out.read_text().splitlines()]
@@ -129,8 +129,8 @@ def main():
             return
         old = tabs[0][4]
         m = NAME.search(first)
-        want = pin.read_text().strip() if pin.exists() else m.group(1).strip().capitalize() if m else old
-        if slug(dsn.singular(want)) == slug(dsn.singular(old)):      # the same name, give or take an s: keep the model's
+        want = given or (pin.read_text().strip() if pin.exists() else m.group(1).strip().capitalize() if m else old)
+        if not given and slug(dsn.singular(want)) == slug(dsn.singular(old)):      # the same name, give or take an s: keep the model's
             want = old
         pin.write_text(want + "\n")
         if want == old:
@@ -287,6 +287,8 @@ def main():
             build(name, (chat_gen.keeps(known) + "\n" if known else "") + "\n".join(said))
             if not known:
                 settle(name, said[0])
+            elif len(known) == 1:                              # a page over a table the app has must use that table's name, or it would keep rows of its own
+                settle(name, said[0], known[0]["table"])
 
 
 if __name__ == "__main__":
