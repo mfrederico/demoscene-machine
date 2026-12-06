@@ -337,9 +337,12 @@ def held_out():
     return out
 
 
-def example(seed, p_page=0.2, p_console=0.35, p_natural=0.0, p_chat=0.0):
+def example(seed, p_page=0.2, p_console=0.35, p_natural=0.0, p_chat=0.0, p_schema=0.0):
     """-> (request, records). records = [(kind name, parent, variant, ref, words)], record 0 is the page."""
     rng = random.Random(seed)
+    if rng.random() < p_schema:                                # the data-model specialist: tables and fields only
+        import model_gen
+        return model_gen.example(rng)
     if rng.random() < p_page:
         req, recs = pg.page(seed)
         return req, [(n, p, v, 0, t) for n, p, v, t in recs]

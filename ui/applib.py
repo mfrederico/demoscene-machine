@@ -33,6 +33,10 @@ Three more wires make a list with a detail pane, with no new kinds:
     button          ref = a yes/no field: flips it on the picked row; ref = an option of a bound
                     select: sets that choice on the picked row; ref = a table: deletes the picked row
 
+A data model on its own (ui/model_gen.py) is the same records with nothing drawn: tables and
+fields, where a choice field holds its options and a link field (variant 5) refers to the table
+its rows point into ("each order belongs to a customer").
+
 Nothing here is code. The runtime that stores rows and redraws lists is fixed and lives in the
 viewer (gui/); the records only wire it up. The CPU checks every wire as it arrives: a control
 bound to a field that does not exist, or to one of the wrong type, is rejected with the reason,
@@ -43,7 +47,7 @@ import uilib as ui
 # name, is a container, number of variants, what it may hold, needs text
 KINDS = ui.KINDS + [
     ("table", True, 1, ("field",), True),
-    ("field", False, 5, None, True),       # text, number, date, yes/no, choice
+    ("field", True, 6, ("option",), True), # text, number, date, yes/no, choice, link to a table (ref); may hold its options
     ("rows", False, 4, None, False),       # plain, with delete buttons, pick a row, pick a row (first three fields)
     ("stat", False, 4, None, True),        # count, sum, average, value of a field; text = label
     ("save", False, 2, None, True),        # primary, secondary; text = label
@@ -56,9 +60,9 @@ KIND = {n: i for i, n in enumerate(NAMES)}
 END = len(KINDS)
 N_KIND, N_PARENT, N_VARIANT, N_REF = 32, 64, 8, 64
 assert END < N_KIND
-ONLY_IN = {"option": ("select",), "item": ("list",), "field": ("table", "api"), "table": ("page",), "api": ("page",)}
-FIELD_T = ["text", "number", "date", "yes/no", "choice"]
-TEXT, NUMBER, DATE, YESNO, CHOICE = range(5)
+ONLY_IN = {"option": ("select", "field"), "item": ("list",), "field": ("table", "api"), "table": ("page",), "api": ("page",)}
+FIELD_T = ["text", "number", "date", "yes/no", "choice", "link"]
+TEXT, NUMBER, DATE, YESNO, CHOICE, LINK = range(6)
 
 OK, BAD_PARENT, BAD_NESTING, BAD_VARIANT, BAD_REF, BAD_TYPE = range(6)
 REPLY = ["ok", "no such parent", "that parent cannot hold this", "no such variant",
@@ -117,6 +121,12 @@ def validate(records, kind, parent, variant, ref):
         if rname != "field" or records[f][3] != records[ref][1]:
             return BAD_REF                                  # not a field, or not a field of the table this form adds to
         return OK if fits(name, variant, records[ref][2]) else BAD_TYPE
+    if name == "field":                                     # a link says which table; nothing else refers to anything
+        if variant == LINK:
+            return OK if ref and NAMES[records[ref][0]] == "table" and pname == "table" else BAD_REF
+        return OK if not ref else BAD_REF
+    if name == "option" and pname == "field":
+        return OK if records[parent][2] == CHOICE and not ref else BAD_NESTING if records[parent][2] != CHOICE else BAD_REF
     if name in ("heading", "text"):                         # a field of the picked row
         return OK if not ref or (rname == "field" and not (records[records[ref][1]][0] == KIND["api"] and records[records[ref][1]][2] == POST)) else BAD_REF
     if name == "button":                                    # something done to the picked row

@@ -121,8 +121,8 @@ def corrupt(rng, recs, k):
 
 
 class Data:
-    def __init__(self, tok, p_natural=0.0, p_chat=0.0):
-        self.tok, self.p_natural, self.p_chat = tok, p_natural, p_chat
+    def __init__(self, tok, p_natural=0.0, p_chat=0.0, p_schema=0.0):
+        self.tok, self.p_natural, self.p_chat, self.p_schema = tok, p_natural, p_chat, p_schema
         self.end = tok.convert_tokens_to_ids("<|im_end|>")
         (self.nl,) = tok("\n", add_special_tokens=False)["input_ids"]
 
@@ -137,7 +137,7 @@ class Data:
         """Teacher-forced sequence for one request. -> ids, LM labels, head targets {pos: record or None},
         middle-layer replies [(pos, feat)], input replies [(pos, feat)]"""
         rng = random.Random(seed)
-        req, recs = gen.example(seed, p_natural=self.p_natural, p_chat=self.p_chat)
+        req, recs = gen.example(seed, p_natural=self.p_natural, p_chat=self.p_chat, p_schema=self.p_schema)
         bugs = set(rng.sample(range(1, len(recs)), min(len(recs) - 1, rng.choice([1, 1, 2])))) if rng.random() < p_bug else set()
         ids = self.prompt(req)
         lab = [-100] * len(ids)
@@ -265,6 +265,7 @@ def main():
     ap.add_argument("--pace", type=float, default=0.05, help="pause after each record or word, so the window can be watched filling")
     ap.add_argument("--natural", type=float, default=0.0, help="share of non-page examples that are requests in ordinary words (ui/data)")
     ap.add_argument("--chat", type=float, default=0.0, help="share of non-page examples from ui/chat_gen.py (menus, turns, pages over existing data)")
+    ap.add_argument("--schema", type=float, default=0.0, help="share of examples that are data models (ui/model_gen.py); 1 trains the data-model specialist")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
     if args.view and not args.stream:
@@ -296,11 +297,34 @@ def main():
     layers = _decoder_layers(base)
     layers[len(layers) // 2].register_forward_hook(hook)
     emb = model.get_input_embeddings()
-    data = Data(tok, args.natural, args.chat)
+    data = Data(tok, args.natural, args.chat, args.schema)
 
     @torch.no_grad()
     def evaluate(tag, n=args.eval_n):
         model.eval()
+        if args.schema >= 1:
+            # the data-model specialist, on kinds of table it never trained on. `shape` is tables, fields,
+            # types, options and links all right; `named` also has every table and field called what was asked.
+            import model_gen
+            rng, r = random.Random(11), dict(shape=0, named=0, n_named=0, fixed=0, links=[0, 0])
+            for i in range(n):
+                req, recs, told = model_gen.example(rng, held=True, told=True)
+                app, _, ended = generate(model, emb, heads, hook, data, req, device)
+                got = app.tree()
+                shape = ended and [x[:4] for x in got] == [x[:4] for x in recs]
+                r["shape"] += shape
+                r["n_named"] += told
+                r["named"] += told and ended and got == recs
+                if any(x[2] == al.LINK for x in recs if x[0] == "field"):
+                    r["links"][0] += shape
+                    r["links"][1] += 1
+                app2, _, e2 = generate(model, emb, heads, hook, data, req, device, fault=2 + i % (len(recs) - 2))
+                r["fixed"] += e2 and [x[:4] for x in app2.tree()] == [x[:4] for x in recs]
+            m = dict(exact=r["shape"] / n, schema_named=r["named"] / max(1, r["n_named"]), fault_fixed=r["fixed"] / n)
+            print(f"[eval {tag}] data models for unseen kinds of table: shape right {r['shape']}/{n} (with links {r['links'][0]}/{r['links'][1]}); "
+                  f"names right too {r['named']}/{r['n_named']} of those that say the names; one record damaged in transit: still right {r['fixed']}/{n}", flush=True)
+            model.train()
+            return m
         res = dict(tool=[0, 0], page=[0, 0], fixed=0, pos=0, recs=0, ended=0)
         for i in range(n):
             req, recs = gen.example(9_000_000 + i)
