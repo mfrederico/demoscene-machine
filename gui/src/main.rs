@@ -40,14 +40,19 @@ use gpui_kit::component::{
     avatar::Avatar,
     button::{Button, ButtonVariants},
     checkbox::Checkbox,
+    date_picker::{DatePicker, DatePickerState},
     input::{Input, InputState},
     label::Label,
     scroll::ScrollableElement,
     select::{Select, SelectState},
+    notification::Notification,
     separator::Separator,
+    sidebar::{Sidebar, SidebarMenu, SidebarMenuItem},
+    table::{Column, ColumnSort, DataTable, TableDelegate, TableState},
     tag::Tag,
 };
-use gpui_kit::component::{IndexPath, Sizable, TitleBar};
+use gpui_kit::base::Date;
+use gpui_kit::component::{IndexPath, Sizable, TitleBar, WindowExt};
 use gpui_kit::*;
 use std::{
     collections::{HashMap, HashSet},
@@ -89,6 +94,8 @@ struct Page {
     inputs: HashMap<usize, Entity<InputState>>,
     selects: HashMap<usize, (Vec<SharedString>, Entity<SelectState<Vec<SharedString>>>)>,
     checks: HashMap<usize, bool>,
+    dates: HashMap<usize, Entity<DatePickerState>>,
+    grids: HashMap<usize, Entity<TableState<Grid>>>,
     db: rusqlite::Connection,
     // the HTTP side: what each address last returned, when it was last asked, what is in flight
     fetched: HashMap<String, Vec<serde_json::Value>>,
@@ -256,6 +263,87 @@ fn write_csv(file: &str, head: &[String], lines: &[Vec<String>]) -> bool {
     done.is_ok() && std::fs::rename(&tmp, file).is_ok()
 }
 
+/// What a `rows` record shows, for the kit's data table: click a heading to sort, drag its edge to resize.
+struct Grid {
+    page: WeakEntity<Page>,
+    rec: usize,                    // the rows record
+    table: String,
+    fields: Vec<(String, usize)>,  // name, type
+    raw: Vec<Row>,                 // as stored
+    rows: Vec<Row>,                // as shown (sorted)
+    live: bool,                    // stored rows can be ticked; what an address returned cannot
+    delete: bool,
+    sort: Option<(usize, ColumnSort)>,
+}
+
+impl Grid {
+    fn order(&mut self) {
+        self.rows = self.raw.clone();
+        let Some((col, sort)) = self.sort else { return };
+        let Some((f, ftype)) = self.fields.get(col).cloned() else { return };
+        let (f, cell) = (f.to_lowercase(), |r: &Row, f: &str| r.1.get(f).cloned().unwrap_or_default());
+        match sort {
+            ColumnSort::Default => return,
+            _ if ftype == 1 => {
+                let n = |r: &Row| cell(r, &f).replace(',', "").parse::<f64>().unwrap_or(f64::MIN);
+                self.rows.sort_by(|a, b| n(a).total_cmp(&n(b)));
+            }
+            _ => self.rows.sort_by_key(|r| cell(r, &f).to_lowercase()),
+        }
+        if sort == ColumnSort::Descending {
+            self.rows.reverse();
+        }
+    }
+}
+
+impl TableDelegate for Grid {
+    fn columns_count(&self, _: &App) -> usize {
+        self.fields.len() + self.delete as usize
+    }
+
+    fn rows_count(&self, _: &App) -> usize {
+        self.rows.len()
+    }
+
+    fn column(&self, col: usize, _: &App) -> Column {
+        match self.fields.get(col) {
+            // shared out so the whole table fits a card of the usual width; many columns scroll sideways
+            Some((f, _)) => Column::new(f.clone(), f.clone()).sortable()
+                .width(px(((640. - if self.delete { 84. } else { 0. }) / self.fields.len().max(1) as f32).clamp(84., 320.))),
+            None => Column::new("delete", "").width(px(84.)),
+        }
+    }
+
+    fn perform_sort(&mut self, col: usize, sort: ColumnSort, _: &mut Window, cx: &mut Context<TableState<Self>>) {
+        self.sort = Some((col, sort));
+        self.order();
+        cx.notify();
+    }
+
+    fn render_td(&mut self, row: usize, col: usize, _: &mut Window, _: &mut Context<TableState<Self>>) -> impl IntoElement {
+        let Some((id, cells)) = self.rows.get(row) else { return div().into_any_element() };
+        let (id, page, table) = (*id, self.page.clone(), self.table.clone());
+        let Some((f, ftype)) = self.fields.get(col) else {
+            return Button::new(SharedString::from(format!("delete-{}-{id}", self.rec))).ghost().small().label("Delete")
+                .on_click(move |_, _, cx| {
+                    page.update(cx, |p, cx| { p.delete(&table, id); cx.notify(); }).ok();
+                })
+                .into_any_element();
+        };
+        let value = cells.get(&f.to_lowercase()).cloned().unwrap_or_default();
+        if *ftype == 3 && self.live {
+            // a yes/no field is a live tick box: ticking it changes the stored row
+            let f = f.clone();
+            return Checkbox::new(SharedString::from(format!("tick-{}-{id}-{f}", self.rec))).checked(yes(&value))
+                .on_change(move |on: &bool, _, cx| {
+                    page.update(cx, |p, cx| { p.set(&table, id, &f, if *on { "yes" } else { "no" }); cx.notify(); }).ok();
+                })
+                .into_any_element();
+        }
+        div().child(value).into_any_element()
+    }
+}
+
 fn number(x: f64) -> String {
     if x.fract() == 0.0 { format!("{x:.0}") } else { format!("{x:.2}") }
 }
@@ -293,6 +381,8 @@ impl Page {
         self.recs.clear();                                    // the next tick loads the new page
         self.inputs.clear();
         self.selects.clear();
+        self.dates.clear();
+        self.grids.clear();
         self.checks.clear();
         cx.notify();
     }
@@ -332,7 +422,22 @@ impl Page {
     }
 
     /// Ten times a second: take in what has come back, and ask again where an address is due.
-    fn tick(&mut self, cx: &mut Context<Self>) {
+    /// Whatever just happened is shown as a notification in the corner of the window.
+    fn tell(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.last.is_empty() {
+            return;
+        }
+        let what = std::mem::take(&mut self.last);
+        window.push_notification(
+            if what.starts_with("sending") { Notification::info(what) }
+            else if what.starts_with("saved") || what.contains(" answered 2") { Notification::success(what) }
+            else { Notification::error(what) },
+            cx,
+        );
+    }
+
+    fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.tell(window, cx);
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Msg::Json(url, got) => {
@@ -571,6 +676,7 @@ impl Page {
         for &c in &bound {
             let field = self.recs[self.recs[c].refr].text.clone();
             let value = match self.recs[c].kind.as_str() {
+                "input" if self.recs[c].variant == 5 => self.dates.get(&c).and_then(|s| s.read(cx).date().format("%Y-%m-%d")).map(|d| d.to_string()).unwrap_or_default(),
                 "input" | "textarea" => self.inputs.get(&c).map(|s| s.read(cx).value().to_string()).unwrap_or_default(),
                 "select" => self.selects.get(&c).and_then(|s| s.1.read(cx).selected_value().map(|v| v.to_string())).unwrap_or_default(),
                 "checkbox" => if self.checks.get(&c).copied().unwrap_or(false) { "yes".into() } else { "no".into() },
@@ -619,10 +725,14 @@ impl Page {
             if let Some(s) = self.inputs.get(&c).cloned() {
                 s.update(cx, |s, cx| s.set_value("", window, cx));
             }
+            if let Some(s) = self.dates.get(&c).cloned() {
+                s.update(cx, |s, cx| s.set_date(Date::Single(None), window, cx));
+            }
             if self.recs[c].kind == "checkbox" {
                 self.checks.insert(c, self.recs[c].variant == 1);
             }
         }
+        self.last = format!("saved to {}", self.recs[table].text);
         cx.notify();
     }
 
@@ -689,6 +799,13 @@ impl Page {
                 let b = Button::new(("record", i)).label(t);
                 let b = match v { 0 => b.primary(), 2 => b.danger(), 3 => b.ghost(), _ => b };
                 div().flex().child(b).into_any_element()          // its own width, not the container's
+            }
+            "input" if v == 5 => {
+                let state = self.dates.entry(i).or_insert_with(|| cx.new(|cx| DatePickerState::new(window, cx).date_format("%Y-%m-%d"))).clone();
+                div().flex().flex_col().gap_1()
+                    .child(Label::new(t))
+                    .child(DatePicker::new(&state).placeholder("Pick a date").cleanable(true))
+                    .into_any_element()
             }
             "input" | "textarea" => {
                 let state = self
@@ -765,45 +882,26 @@ impl Page {
                 let rows = self.rows_of(table);
                 let live = self.recs[table].kind == "table";  // what an address returned is shown, not edited
                 let v = if live { v } else { 0 };
-                let line = || div().flex().items_center().gap_3().py_2().border_b_1().border_color(rgb(0xe2e8f0));
-                let mut list = div().flex().flex_col().text_sm().child(
-                    line().font_weight(FontWeight::SEMIBOLD).text_color(rgb(MUTED))
-                        .children(fields.iter().map(|(f, _)| div().flex_1().child(f.clone())))
-                        .children((v == 1).then(|| div().w_20())),
-                );
+                let name = self.recs[table].text.clone();
+                let page = cx.weak_entity();
+                let state = self.grids.entry(i).or_insert_with(|| {
+                    cx.new(|cx| TableState::new(Grid { page, rec: i, table: name.clone(), fields: vec![], raw: vec![], rows: vec![], live, delete: v == 1, sort: None }, window, cx)
+                        .col_movable(false).row_selectable(false).col_selectable(false))
+                }).clone();
+                state.update(cx, |s, cx| {
+                    let g = s.delegate_mut();
+                    if g.fields != fields || g.raw != rows || g.live != live || g.delete != (v == 1) || g.table != name {
+                        (g.fields, g.raw, g.live, g.delete, g.table) = (fields, rows.clone(), live, v == 1, name);
+                        g.order();
+                        s.refresh(cx);
+                    }
+                });
                 if rows.is_empty() {
-                    list = list.child(div().py_3().text_color(rgb(MUTED)).child("No rows yet."));
+                    div().py_3().text_sm().text_color(rgb(MUTED)).child("No rows yet.").into_any_element()
+                } else {
+                    // the table scrolls inside its own box once it is taller than this
+                    div().w_full().h(px((rows.len().min(12) as f32 + 1.) * 34. + 14.)).child(DataTable::new(&state).bordered(false)).into_any_element()
                 }
-                for (id, cells) in rows {
-                    let mut l = line().text_color(rgb(0x334155));
-                    for (f, ftype) in &fields {
-                        let value = cells.get(&f.to_lowercase()).cloned().unwrap_or_default();
-                        l = l.child(if *ftype == 3 && live {
-                            // a yes/no field is a live tick box: ticking it changes the stored row
-                            let f = f.clone();
-                            div().flex_1().child(
-                                Checkbox::new(SharedString::from(format!("tick-{i}-{id}-{f}"))).checked(yes(&value))
-                                    .on_change(cx.listener(move |this, on: &bool, _, cx| {
-                                        this.set(&this.recs[table].text.clone(), id, &f, if *on { "yes" } else { "no" });
-                                        cx.notify();
-                                    })),
-                            )
-                        } else {
-                            div().flex_1().child(value)
-                        });
-                    }
-                    if v == 1 {
-                        l = l.child(div().w_20().flex().justify_end().child(
-                            Button::new(SharedString::from(format!("delete-{i}-{id}"))).ghost().label("Delete")
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.delete(&this.recs[table].text.clone(), id);
-                                    cx.notify();
-                                })),
-                        ));
-                    }
-                    list = list.child(l);
-                }
-                list.into_any_element()
             }
             "link" => {
                 let d = div().id(("link", i)).text_sm().font_weight(FontWeight::MEDIUM).text_color(rgb(if v == 0 { 0x4f46e5 } else { MUTED })).child(t);
@@ -842,17 +940,10 @@ impl Render for Page {
             // font, and GPUI drew every weight of it as regular
             .font_family(std::env::var("RECORDS_FONT").unwrap_or_else(|_| "Noto Sans".into()))
             .child(TitleBar::new().child(
-                div().flex().items_center().gap_1().text_sm()
-                    .children(self.pages.clone().into_iter().map(|p| {
-                        let b = Button::new(SharedString::from(format!("page-{p}"))).label(p.clone()).small();
-                        let b = if p == self.current { b.primary() } else { b.ghost() };
-                        b.on_click(cx.listener(move |this, _, _, cx| this.go(p.clone(), cx)))
-                    }))
-                    .child(div().pl_2().text_color(rgb(MUTED)).child(format!("{} records", self.recs.len()))),
+                div().flex().items_center().gap_2().text_sm()
+                    .child(div().font_weight(FontWeight::SEMIBOLD).child(if self.pages.is_empty() { String::new() } else { self.current.clone() }))
+                    .child(div().text_color(rgb(MUTED)).child(format!("{} records", self.recs.len()))),
             ))
-            .children((!self.last.is_empty()).then(|| {
-                div().px_4().py_1().bg(rgb(0xe2e8f0)).text_xs().text_color(rgb(0x334155)).child(self.last.clone())
-            }))
             .children(self.waiting().into_iter().map(|host| {
                 let (yes, no) = (host.clone(), host.clone());
                 div().flex().items_center().gap_3().px_4().py_2().bg(rgb(0xfef3c7)).text_sm()
@@ -862,7 +953,20 @@ impl Render for Page {
                     .child(Button::new(SharedString::from(format!("block-{host}"))).label("Block")
                         .on_click(cx.listener(move |this, _, _, cx| { this.blocked.insert(no.clone()); cx.notify(); })))
             }))
-            .child(div().id("page").flex_1().overflow_y_scrollbar().child(body))
+            .child(
+                div().flex().flex_1().min_h_0()
+                    // an app's pages are listed down the side
+                    .children((!self.pages.is_empty()).then(|| {
+                        let app = std::path::Path::new(&self.path).file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                        Sidebar::new("pages")
+                            .header(div().px_2().py_1().text_sm().font_weight(FontWeight::SEMIBOLD).child(app))
+                            .child(SidebarMenu::new().children(self.pages.clone().into_iter().map(|p| {
+                                SidebarMenuItem::new(p.clone()).active(p == self.current)
+                                    .on_click(cx.listener(move |this, _, _, cx| this.go(p.clone(), cx)))
+                            })))
+                    }))
+                    .child(div().id("page").flex_1().h_full().overflow_y_scrollbar().child(body)),
+            )
     }
 }
 
@@ -870,12 +974,12 @@ fn main() {
     let path = std::env::args().nth(1).unwrap_or_else(|| "/dev/shm/ui_records.txt".to_string());
     application().with_assets(assets::Assets).run(move |cx| {
         init(cx);
-        open_window(TitleBar::window_options(), cx, |_, cx| {
+        open_window(TitleBar::window_options(), cx, |window, cx| {
             cx.new(|cx| {
-                cx.spawn(async move |this, cx| {
+                cx.spawn_in(window, async move |this, cx| {
                     loop {
                         cx.background_executor().timer(Duration::from_millis(100)).await;
-                        let alive = this.update(cx, |page: &mut Page, cx| {
+                        let alive = this.update_in(cx, |page: &mut Page, window, cx| {
                             let pages = if std::path::Path::new(&page.path).is_dir() { page.list_pages() } else { vec![] };
                             if pages != page.pages {
                                 if !pages.is_empty() && !pages.contains(&page.current) {
@@ -890,12 +994,14 @@ fn main() {
                                     page.inputs.clear();
                                     page.selects.clear();
                                     page.checks.clear();
+                                    page.dates.clear();
+                                    page.grids.clear();
                                 }
                                 page.recs = now;
                                 page.changed = Instant::now();
                                 cx.notify();
                             }
-                            page.tick(cx);
+                            page.tick(window, cx);
                         });
                         if alive.is_err() {
                             break;
@@ -904,7 +1010,7 @@ fn main() {
                 })
                 .detach();
                 let (tx, rx) = mpsc::channel();
-                Page { path, pages: vec![], current: "main".into(), recs: vec![], inputs: HashMap::new(), selects: HashMap::new(), checks: HashMap::new(), db: open_db(),
+                Page { path, pages: vec![], current: "main".into(), recs: vec![], inputs: HashMap::new(), selects: HashMap::new(), checks: HashMap::new(), dates: HashMap::new(), grids: HashMap::new(), db: open_db(),
                        fetched: HashMap::new(), pictures: HashMap::new(), asked: HashMap::new(), flying: HashSet::new(),
                        allowed: HashSet::new(), blocked: HashSet::new(), last: String::new(), changed: Instant::now(), tx, rx }
             })
