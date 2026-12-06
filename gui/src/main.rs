@@ -797,7 +797,12 @@ impl Page {
             }
             "button" => {
                 let b = Button::new(("record", i)).label(t);
-                let b = match v { 0 => b.primary(), 2 => b.danger(), 3 => b.ghost(), _ => b };
+                let b = match v % 4 { 0 => b.primary(), 2 => b.danger(), 3 => b.ghost(), _ => b };
+                let b = if v >= 4 { b.large() } else { b };
+                let b = match self.target(&r.text) {             // a button named after a page of this app opens it
+                    Some(page) => b.on_click(cx.listener(move |this, _, _, cx| this.go(page.clone(), cx))),
+                    None => b,
+                };
                 div().flex().child(b).into_any_element()          // its own width, not the container's
             }
             "input" if v == 5 => {

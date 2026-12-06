@@ -341,10 +341,11 @@ def main():
         if args.chat:
             # the three chat skills, on kinds of tool that were never trained on
             import chat_gen
-            r = {f.__name__: [0, 0] for f in (chat_gen.menu, chat_gen.turns, chat_gen.context)}
+            fs = (chat_gen.menu, chat_gen.turns, chat_gen.context, chat_gen.pieces)
+            r = {f.__name__: [0, 0] for f in fs}
             rng = random.Random(7)
-            for i in range(90):
-                f = (chat_gen.menu, chat_gen.turns, chat_gen.context)[i % 3]
+            for i in range(120):
+                f = fs[i % 4]
                 req, recs = f(rng, held=True)
                 app, _, ended = generate(model, emb, heads, hook, data, req, device)
                 got = app.tree()
@@ -352,9 +353,9 @@ def main():
                 r[f.__name__][0] += ok
                 r[f.__name__][1] += 1
             m.update({"chat_" + k: v[0] / v[1] for k, v in r.items()})
-            m["exact"] = (2 * m["exact"] + sum(v[0] / v[1] for v in r.values())) / 5
+            m["exact"] = (2 * m["exact"] + sum(v[0] / v[1] for v in r.values())) / 6
             print(f"   chat, unseen kinds of tool: menus {r['menu'][0]}/{r['menu'][1]} exact, follow-up turns {r['turns'][0]}/{r['turns'][1]} wiring right, "
-                  f"pages over existing data {r['context'][0]}/{r['context'][1]} exact", flush=True)
+                  f"pages over existing data {r['context'][0]}/{r['context'][1]} exact, buttons and text {r['pieces'][0]}/{r['pieces'][1]} exact", flush=True)
         model.train()
         return m
 

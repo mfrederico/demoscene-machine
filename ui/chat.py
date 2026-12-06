@@ -31,7 +31,11 @@ import subprocess
 import sys
 import time
 
+import warnings
+
 import torch
+
+warnings.filterwarnings("ignore")
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 for d in ("port", "ui"):
@@ -59,7 +63,8 @@ def main():
     app_dir = pathlib.Path(a.app)
     app_dir.mkdir(parents=True, exist_ok=True)
 
-    from transformers import AutoModelForCausalLM, AutoTokenizer
+    from transformers import AutoModelForCausalLM, AutoTokenizer, logging
+    logging.set_verbosity_error()
     from peft import PeftModel
     tok = AutoTokenizer.from_pretrained(a.model)
     base = AutoModelForCausalLM.from_pretrained(a.model, dtype=torch.bfloat16, device_map={"": 0})

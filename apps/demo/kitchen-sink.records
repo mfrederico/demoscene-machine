@@ -15,23 +15,26 @@ text	6	1	0	Text, muted
 text	6	2	0	Text, small
 card	0	0	0	
 heading	15	1	0	Buttons, links, badges
-text	15	2	0	button: primary, secondary, danger, ghost. link: normal, muted. badge: grey, green, amber, red.
+text	15	2	0	button: primary, secondary, danger, ghost, and each of them large. A button or link named after a page opens it. link: normal, muted. badge: grey, green, amber, red.
 row	15	0	0	
 button	18	0	0	Primary
 button	18	1	0	Secondary
 button	18	2	0	Danger
 button	18	3	0	Ghost
 row	15	0	0	
-link	23	0	0	Link
-link	23	1	0	Muted link
-badge	23	0	0	Grey
-badge	23	1	0	Green
-badge	23	2	0	Amber
-badge	23	3	0	Red
+button	23	4	0	Large primary
+button	23	5	0	Large secondary
+row	15	0	0	
+link	26	0	0	Link
+link	26	1	0	Muted link
+badge	26	0	0	Grey
+badge	26	1	0	Green
+badge	26	2	0	Amber
+badge	26	3	0	Red
 card	0	0	0	
-heading	30	1	0	Alerts
-text	30	2	0	alert: info, success, warning, error.
-alert	30	0	0	Info alert
-alert	30	1	0	Success alert
-alert	30	2	0	Warning alert
-alert	30	3	0	Error alert
+heading	33	1	0	Alerts
+text	33	2	0	alert: info, success, warning, error.
+alert	33	0	0	Info alert
+alert	33	1	0	Success alert
+alert	33	2	0	Warning alert
+alert	33	3	0	Error alert

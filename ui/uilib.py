@@ -27,7 +27,7 @@ KINDS = [
     ("form", True, 1, None, False),
     ("heading", False, 3, None, True),     # h1, h2, h3
     ("text", False, 3, None, True),        # normal, muted, small
-    ("button", False, 4, None, True),      # primary, secondary, danger, ghost
+    ("button", False, 8, None, True),      # primary, secondary, danger, ghost; 4-7 = the same four, large
     ("input", False, 6, None, True),       # text, email, password, number, search, date; text = label
     ("textarea", False, 1, None, True),
     ("select", True, 1, ("option",), True),
@@ -142,7 +142,7 @@ def render(tree, standalone=True):
         if name == "text":
             return f'{pad}<p class="{["text-slate-700", "text-slate-500", "text-sm text-slate-500"][v]}">{t}</p>\n'
         if name == "button":
-            return f'{pad}<button type="button" class="rounded-md px-4 py-2 text-sm font-medium {BTN[v]}">{t}</button>\n'
+            return f'{pad}<button type="button" class="rounded-md {"px-6 py-4 text-lg" if v >= 4 else "px-4 py-2 text-sm"} font-medium {BTN[v % 4]}">{t}</button>\n'
         if name == "input":
             ty = ["text", "email", "password", "number", "search", "date"][v]
             return f'{pad}<label class="block">{LABEL.format(t)}<input type="{ty}" class="{FIELD}"></label>\n'

@@ -40,10 +40,13 @@ def basics():
         b.add("heading", c, v, s)
     for v, s in enumerate(["Text, normal", "Text, muted", "Text, small"]):
         b.add("text", c, v, s)
-    c = section("Buttons, links, badges", "button: primary, secondary, danger, ghost. link: normal, muted. badge: grey, green, amber, red.")
+    c = section("Buttons, links, badges", "button: primary, secondary, danger, ghost, and each of them large. A button or link named after a page opens it. link: normal, muted. badge: grey, green, amber, red.")
     r = b.add("row", c, 0)
     for v, s in enumerate(["Primary", "Secondary", "Danger", "Ghost"]):
         b.add("button", r, v, s)
+    r = b.add("row", c, 0)
+    for v, s in enumerate(["Large primary", "Large secondary"]):
+        b.add("button", r, v + 4, s)
     r = b.add("row", c, 0)
     b.add("link", r, 0, "Link")
     b.add("link", r, 1, "Muted link")

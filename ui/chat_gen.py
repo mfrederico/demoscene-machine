@@ -4,6 +4,9 @@ Three things a single-request model cannot do:
 
   menus     "a page with three links to page1, page 2 and page 3": a page that is only navigation.
             A link's words are the name of the page it opens, exactly as the person wrote it.
+  pieces    "two large buttons, 1 that is "accounts" and the other is "settings"": a page of a few
+            named things (buttons, a title, a line of text, links), no data. A button's words are
+            what the person wrote; a button named after a page opens it, like a link.
   turns     a request followed by "also the supplier" or "drop the notes": the lines are joined
             with newlines and the page is built again with the field added or removed.
   context   pages of one app share data. The shell tells the model what the app already keeps
@@ -69,6 +72,59 @@ def menu(rng, held=False):
         box = b.add("stack", 0, 1) if style == "list" else b.add("grid", 0, min(len(names), 4) - 1)
     for name in names:
         b.add("link", b.add("card", box, 0) if style == "cards" else box, 0, name)
+    return req, b.recs
+
+
+SIZE = ["large ", "big ", "great big ", "huge ", "large "]
+LOOK = {0: ["", "", "", "primary ", "main "], 1: ["secondary ", "outline ", "white "], 2: ["red ", "danger "], 3: ["plain ", "ghost ", "subtle "]}
+BUTTONS = {1: ["a {s}button that says {l}", "one {s}button: {l}", "a {s}button for {l}", "just a {s}button labelled {l}", "a {s}{l} button"],
+           2: ["{n} {s}buttons, 1 that is {a} and the other is {b}", "{n} {s}buttons, one that says {a} and one that says {b}",
+               "one {s}button for {a} and another for {b}", "a {s}{a} button and a {s}{b} button"],
+           0: ["{n} {s}buttons: {l}", "{s}buttons for {l}", "{n} {s}buttons labelled {l}", "{s}buttons called {l}", "{n} {s}buttons, {l}",
+               "{s}buttons: {l}", "{n} {s}buttons that say {l}", "{n} {s}buttons - {l}"]}
+LEAD = ["", "", "", "I want ", "build a page with ", "a page with ", "give me ", "put ", "make ", "this page has ", "can I have "]
+WORDS = ["Sign in", "Sign up", "Get started", "Continue", "Cancel", "Delete", "Save", "Back", "Next", "Open", "Close", "Start", "Stop", "Go", "Buy now",
+         "Learn more", "Contact us", "Log out", "New order", "Add customer", "Export", "Import", "Refresh", "Print", "Share", "Yes", "No", "OK", "Retry"]
+TITLE2 = ["a title {t}", "a heading that says {t}", "the heading {t}", "{t} as the title", "a big heading {t}"]
+TEXT2 = ["a line of text saying {i}", "the text {i}", "some text: {i}", "a sentence that says {i}"]
+LINK2 = ["a link to {l}", "links to {l}", "a link that says {l}"]
+
+
+def pieces(rng, held=False):
+    """A page of a few named things in ordinary words: buttons above all, perhaps a title, a line of text, links."""
+    q = rng.choice(['"{}"', '"{}"', "{}", "'{}'"]).format if rng.random() < 0.8 else "{}".format
+    pool = NAMES + WORDS + [d["table"].lower() for d in rng.sample(tables(rng, held), 6)]
+    k = rng.choice([1, 2, 2, 2, 3, 3, 4])
+    names = [n if rng.random() < 0.6 else n.capitalize() for n in rng.sample(pool, k)]
+    large, look = rng.random() < 0.45, rng.choice([0, 0, 0, 0, 1, 2, 3])
+    s = (rng.choice(SIZE) if large else "") + rng.choice(LOOK[look])
+    n = rng.choice(COUNT.get(k, ["1", "one"]))
+    bank = BUTTONS[k] if k <= 2 and rng.random() < 0.7 else BUTTONS[0]
+    said = [rng.choice(bank).format(n=n, s=s, l=listed(rng, [q(x) for x in names]), a=q(names[0]), b=q(names[-1]))]
+    title = rng.choice(TITLES) if rng.random() < 0.35 else None
+    intro = rng.choice(INTROS) if rng.random() < 0.25 else None
+    links = rng.sample(NAMES, rng.choice([1, 2])) if rng.random() < 0.2 else []
+    after = []
+    if intro:
+        (said if rng.random() < 0.5 else after).insert(0, rng.choice(TEXT2).format(i='"' + intro + '"'))
+    if title:
+        said.insert(0, rng.choice(TITLE2).format(t='"' + title + '"'))
+    if links:
+        after.append((LINK2[1] if len(links) > 1 else rng.choice(LINK2[::2])).format(l=listed(rng, links)))
+    parts = said + after
+    req = rng.choice(LEAD) + (", ".join(parts[:-1]) + rng.choice([" and ", ", then ", ", and "]) + parts[-1] if len(parts) > 1 else parts[0])
+    b = gen.Build()                                          # always in this order: title, text, buttons, links
+    if title:
+        b.add("heading", 0, 0, title)
+    if intro:
+        b.add("text", 0, 1, intro)
+    r = b.add("row", 0, 0)
+    for name in names:
+        b.add("button", r, look + 4 * large, name)
+    if links:
+        r = b.add("row", 0, 0)
+        for l in links:
+            b.add("link", r, 0, l)
     return req, b.recs
 
 
@@ -159,13 +215,13 @@ def context(rng, held=False):
 
 
 def example(rng, held=False):
-    return rng.choice([menu, turns, turns, context, context])(rng, held)
+    return rng.choice([menu, turns, turns, context, context, pieces, pieces])(rng, held)
 
 
 if __name__ == "__main__":
     rng = random.Random(int(sys.argv[1]) if len(sys.argv) > 1 else 0)
     n = [len(gen.check(example(random.Random(s))[1]).records) for s in range(3000)]
     print(f"3000 examples valid; records min {min(n)} mean {sum(n) / len(n):.1f} max {max(n)}")
-    for f in (menu, menu, turns, context):
+    for f in (pieces, pieces, pieces, pieces, pieces, pieces):
         req, recs = f(rng)
         print("\n" + req + "\n" + gen.listing(recs), end="")
