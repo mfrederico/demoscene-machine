@@ -48,7 +48,7 @@ use gpui_kit::component::{
     notification::Notification,
     separator::Separator,
     sidebar::{Sidebar, SidebarMenu, SidebarMenuItem},
-    table::{Column, ColumnSort, DataTable, TableDelegate, TableState},
+    table::{Column, ColumnSort, DataTable, TableDelegate, TableEvent, TableState},
     tag::Tag,
 };
 use gpui_kit::base::Date;
@@ -96,6 +96,8 @@ struct Page {
     checks: HashMap<usize, bool>,
     dates: HashMap<usize, Entity<DatePickerState>>,
     grids: HashMap<usize, Entity<TableState<Grid>>>,
+    selected: HashMap<String, i64>,   // table name -> the row picked in a list
+    narrowed: String,                 // what the search boxes and filters held at the last tick
     db: rusqlite::Connection,
     // the HTTP side: what each address last returned, when it was last asked, what is in flight
     fetched: HashMap<String, Vec<serde_json::Value>>,
@@ -274,6 +276,7 @@ struct Grid {
     live: bool,                    // stored rows can be ticked; what an address returned cannot
     delete: bool,
     sort: Option<(usize, ColumnSort)>,
+    width: f32,                    // what the columns share out
 }
 
 impl Grid {
@@ -309,7 +312,7 @@ impl TableDelegate for Grid {
         match self.fields.get(col) {
             // shared out so the whole table fits a card of the usual width; many columns scroll sideways
             Some((f, _)) => Column::new(f.clone(), f.clone()).sortable()
-                .width(px(((640. - if self.delete { 84. } else { 0. }) / self.fields.len().max(1) as f32).clamp(84., 320.))),
+                .width(px(((self.width - if self.delete { 84. } else { 0. }) / self.fields.len().max(1) as f32).clamp(84., 320.))),
             None => Column::new("delete", "").width(px(84.)),
         }
     }
@@ -383,6 +386,7 @@ impl Page {
         self.selects.clear();
         self.dates.clear();
         self.grids.clear();
+        self.selected.clear();
         self.checks.clear();
         cx.notify();
     }
@@ -398,6 +402,80 @@ impl Page {
             .collect();
         let got = self.fetched.get(&self.recs[rec].text).map(|v| v.as_slice()).unwrap_or(&[]);
         got.iter().enumerate().map(|(n, v)| (n as i64, keys.iter().map(|k| (k.to_lowercase(), value_at(v, k))).collect())).collect()
+    }
+
+    /// What the controls outside any form currently hold: (record, value).
+    fn loose(&self, cx: &App) -> Vec<(usize, String)> {
+        (1..self.recs.len()).filter(|&c| self.recs[c].refr != 0 && self.form_of(c).is_none()).filter_map(|c| {
+            Some((c, match self.recs[c].kind.as_str() {
+                "input" => self.inputs.get(&c)?.read(cx).value().to_string(),
+                "select" => self.selects.get(&c)?.1.read(cx).selected_value().map(|v| v.to_string()).unwrap_or_default(),
+                "checkbox" => if self.checks.get(&c).copied().unwrap_or(false) { "yes".into() } else { String::new() },
+                _ => return None,
+            }))
+        }).collect()
+    }
+
+    /// The rows a list shows: all of the table's, less those the page's search box and filters rule out.
+    fn shown(&self, table: usize, cx: &App) -> Vec<Row> {
+        let mut rows = self.rows_of(table);
+        for (c, value) in self.loose(cx) {
+            let (to, value) = (self.recs[c].refr, value.trim().to_lowercase());
+            if value.is_empty() || value == "all" {
+                continue;
+            }
+            if to == table {
+                rows.retain(|r| r.1.values().any(|v| v.to_lowercase().contains(&value)));
+            } else if self.recs[to].parent == table && self.recs[to].kind == "field" {
+                let f = self.recs[to].text.to_lowercase();
+                rows.retain(|r| {
+                    let v = r.1.get(&f).cloned().unwrap_or_default();
+                    if self.recs[c].kind == "checkbox" { yes(&v) } else { v.to_lowercase() == value }
+                });
+            }
+        }
+        rows
+    }
+
+    /// The picked row's value of the field a heading or a line of text is bound to.
+    fn bound(&self, field: usize) -> String {
+        let table = self.recs[field].parent;
+        let id = self.selected.get(&self.recs[table].text.to_lowercase());
+        self.rows_of(table).into_iter().find(|r| Some(&r.0) == id)
+            .and_then(|r| r.1.get(&self.recs[field].text.to_lowercase()).cloned()).unwrap_or_else(|| "-".into())
+    }
+
+    /// A button bound to a field, an option or a table was pressed: do that to the picked row.
+    fn act(&mut self, to: usize, cx: &mut Context<Self>) {
+        let (table, field, value) = match self.recs[to].kind.as_str() {
+            "table" => (to, None, String::new()),
+            "field" => (self.recs[to].parent, Some(to), String::new()),
+            "option" => {
+                let f = self.recs[self.recs[to].parent].refr;
+                (self.recs[f].parent, Some(f), self.recs[to].text.clone())
+            }
+            _ => return,
+        };
+        let name = self.recs[table].text.clone();
+        let Some(&id) = self.selected.get(&name.to_lowercase()) else {
+            self.last = "pick a row first".into();
+            return cx.notify();
+        };
+        match field {
+            None => {
+                self.delete(&name, id);
+                self.selected.remove(&name.to_lowercase());
+            }
+            Some(f) => {
+                let key = self.recs[f].text.clone();
+                let value = if self.recs[to].kind == "option" { value } else {
+                    let now = self.rows(&name).into_iter().find(|r| r.0 == id).and_then(|r| r.1.get(&key.to_lowercase()).cloned()).unwrap_or_default();
+                    if yes(&now) { "no".into() } else { "yes".into() }
+                };
+                self.set(&name, id, &key, &value);
+            }
+        }
+        cx.notify();
     }
 
     /// May this address be contacted? Anything not on this computer waits for the user.
@@ -438,6 +516,11 @@ impl Page {
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tell(window, cx);
+        let now = format!("{:?}", self.loose(cx));          // a search box or filter changed: the lists are out of date
+        if now != self.narrowed {
+            self.narrowed = now;
+            cx.notify();
+        }
         while let Ok(msg) = self.rx.try_recv() {
             match msg {
                 Msg::Json(url, got) => {
@@ -745,7 +828,7 @@ impl Page {
 
     fn node(&mut self, i: usize, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let r = self.recs[i].clone();
-        let t = SharedString::from(r.text.clone());
+        let t = SharedString::from(if r.refr != 0 && matches!(r.kind.as_str(), "heading" | "text") { self.bound(r.refr) } else { r.text.clone() });
         let v = r.variant;
         match r.kind.as_str() {
             "page" => div()
@@ -799,7 +882,9 @@ impl Page {
                 let b = Button::new(("record", i)).label(t);
                 let b = match v % 4 { 0 => b.primary(), 2 => b.danger(), 3 => b.ghost(), _ => b };
                 let b = if v >= 4 { b.large() } else { b };
+                let to = r.refr;
                 let b = match self.target(&r.text) {             // a button named after a page of this app opens it
+                    _ if to != 0 => b.on_click(cx.listener(move |this, _, _, cx| this.act(to, cx))),
                     Some(page) => b.on_click(cx.listener(move |this, _, _, cx| this.go(page.clone(), cx))),
                     None => b,
                 };
@@ -826,10 +911,13 @@ impl Page {
             "select" => {
                 // its options are the records under it; they arrive one at a time, so the
                 // dropdown is rebuilt whenever the list has grown
-                let opts: Vec<SharedString> = (1..self.recs.len())
+                let mut opts: Vec<SharedString> = (1..self.recs.len())
                     .filter(|&c| self.recs[c].parent == i)
                     .map(|c| SharedString::from(self.recs[c].text.clone()))
                     .collect();
+                if r.refr != 0 && self.form_of(i).is_none() {
+                    opts.insert(0, "All".into());              // outside a form it narrows a list: the first choice is no narrowing
+                }
                 if self.selects.get(&i).map(|(o, _)| o != &opts).unwrap_or(true) {
                     let first = if opts.is_empty() { None } else { Some(IndexPath::default()) };
                     let state = cx.new(|cx| SelectState::new(opts.clone(), first, window, cx));
@@ -880,19 +968,43 @@ impl Page {
             },
             "rows" => {
                 let table = r.refr;
-                let fields: Vec<(String, usize)> = (1..self.recs.len())
+                let mut fields: Vec<(String, usize)> = (1..self.recs.len())
                     .filter(|&c| self.recs[c].parent == table && self.recs[c].kind == "field")
                     .map(|c| (self.recs[c].text.clone(), self.recs[c].variant))
                     .collect();
-                let rows = self.rows_of(table);
+                let rows = self.shown(table, cx);
+                let (pick, v) = (v >= 2, if v >= 2 { if v == 3 { fields.truncate(3); } 0 } else { v });
                 let live = self.recs[table].kind == "table";  // what an address returned is shown, not edited
                 let v = if live { v } else { 0 };
                 let name = self.recs[table].text.clone();
+                // a list inside a grid of columns has only its share of the page's width
+                let (mut width, mut up) = (640f32, r.parent);
+                while up != 0 {
+                    if self.recs[up].kind == "grid" {
+                        let n = self.recs[up].variant as f32 + 1.;
+                        width = (width - 16. * (n - 1.)) / n - 30.;
+                    }
+                    up = self.recs[up].parent;
+                }
                 let page = cx.weak_entity();
-                let state = self.grids.entry(i).or_insert_with(|| {
-                    cx.new(|cx| TableState::new(Grid { page, rec: i, table: name.clone(), fields: vec![], raw: vec![], rows: vec![], live, delete: v == 1, sort: None }, window, cx)
-                        .col_movable(false).row_selectable(false).col_selectable(false))
-                }).clone();
+                if !self.grids.contains_key(&i) {
+                    let state = cx.new(|cx| TableState::new(Grid { page, rec: i, table: name.clone(), fields: vec![], raw: vec![], rows: vec![], live, delete: v == 1, sort: None, width }, window, cx)
+                        .col_movable(false).row_selectable(pick).col_selectable(false));
+                    if pick {
+                        // clicking a row picks it: bound headings, text and buttons are then about that row
+                        cx.subscribe(&state, |this, state, ev: &TableEvent, cx| {
+                            if let TableEvent::SelectRow(ix) = ev {
+                                let g = state.read(cx).delegate();
+                                if let Some(id) = g.rows.get(*ix).map(|r| r.0) {
+                                    this.selected.insert(g.table.to_lowercase(), id);
+                                    cx.notify();
+                                }
+                            }
+                        }).detach();
+                    }
+                    self.grids.insert(i, state);
+                }
+                let state = self.grids[&i].clone();
                 state.update(cx, |s, cx| {
                     let g = s.delegate_mut();
                     if g.fields != fields || g.raw != rows || g.live != live || g.delete != (v == 1) || g.table != name {
@@ -1015,7 +1127,7 @@ fn main() {
                 })
                 .detach();
                 let (tx, rx) = mpsc::channel();
-                Page { path, pages: vec![], current: "main".into(), recs: vec![], inputs: HashMap::new(), selects: HashMap::new(), checks: HashMap::new(), dates: HashMap::new(), grids: HashMap::new(), db: open_db(),
+                Page { path, pages: vec![], current: "main".into(), recs: vec![], inputs: HashMap::new(), selects: HashMap::new(), checks: HashMap::new(), dates: HashMap::new(), grids: HashMap::new(), selected: HashMap::new(), narrowed: String::new(), db: open_db(),
                        fetched: HashMap::new(), pictures: HashMap::new(), asked: HashMap::new(), flying: HashSet::new(),
                        allowed: HashSet::new(), blocked: HashSet::new(), last: String::new(), changed: Instant::now(), tx, rx }
             })

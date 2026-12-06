@@ -12,7 +12,9 @@ and five more kinds. With them the model describes a small working tool, not a p
     input, textarea, select, checkbox
               ref = the field the control fills in
     save      a button; ref = the form whose values it stores as a new row
-    rows      every row of a table (ref = the table); variant 1 adds a delete button per row
+    rows      every row of a table (ref = the table); variant 1 adds a delete button per row;
+              variant 2 lets a row be picked by clicking it; variant 3 is that with only the first
+              three fields shown (a list beside a detail pane)
     stat      a figure from the data: count of a table, sum or average of a number field, or
               (variant 3) the value of a field in the newest row
     api       an HTTP address the tool talks to (words = the URL); goes under the page and holds
@@ -21,6 +23,15 @@ and five more kinds. With them the model describes a small working tool, not a p
               can show them. Variant 3 sends: a form that refers to it posts its controls as JSON
               when its save button is pressed.
     picture   an image loaded from a URL (words = the URL); variant 1 reloads it every 2 seconds
+
+Three more wires make a list with a detail pane, with no new kinds:
+
+    heading, text   ref = a field: shows that field of the row picked in a list of its table
+    input (search), select, checkbox outside any form
+                    ref = a table (search) or a field (select: choice, checkbox: yes/no): narrows
+                    every list of that table on the page to the rows that match
+    button          ref = a yes/no field: flips it on the picked row; ref = an option of a bound
+                    select: sets that choice on the picked row; ref = a table: deletes the picked row
 
 Nothing here is code. The runtime that stores rows and redraws lists is fixed and lives in the
 viewer (gui/); the records only wire it up. The CPU checks every wire as it arrives: a control
@@ -33,7 +44,7 @@ import uilib as ui
 KINDS = ui.KINDS + [
     ("table", True, 1, ("field",), True),
     ("field", False, 5, None, True),       # text, number, date, yes/no, choice
-    ("rows", False, 2, None, False),       # plain, with delete buttons
+    ("rows", False, 4, None, False),       # plain, with delete buttons, pick a row, pick a row (first three fields)
     ("stat", False, 4, None, True),        # count, sum, average, value of a field; text = label
     ("save", False, 2, None, True),        # primary, secondary; text = label
     ("api", True, 4, ("field",), True),    # GET once, GET every 2 s, GET every 10 s, POST; text = URL
@@ -97,9 +108,27 @@ def validate(records, kind, parent, variant, ref):
         if not ref:
             return OK
         f = form_of(records, parent)
-        if rname != "field" or f is None or records[f][3] != records[ref][1]:
+        if f is None:                                       # outside a form: it narrows the lists of a table
+            if name == "input":
+                return OK if variant == 4 and rname == "table" else BAD_REF
+            if name == "textarea" or rname != "field":
+                return BAD_REF
+            return OK if fits(name, variant, records[ref][2]) else BAD_TYPE
+        if rname != "field" or records[f][3] != records[ref][1]:
             return BAD_REF                                  # not a field, or not a field of the table this form adds to
         return OK if fits(name, variant, records[ref][2]) else BAD_TYPE
+    if name in ("heading", "text"):                         # a field of the picked row
+        return OK if not ref or (rname == "field" and not (records[records[ref][1]][0] == KIND["api"] and records[records[ref][1]][2] == POST)) else BAD_REF
+    if name == "button":                                    # something done to the picked row
+        if not ref:
+            return OK
+        if NAMES[records[ref][0]] == "table":
+            return OK
+        if NAMES[records[ref][0]] == "option":
+            return OK if records[records[ref][1]][3] else BAD_REF
+        if rname == "field" and NAMES[records[records[ref][1]][0]] == "table":
+            return OK if records[ref][2] == YESNO else BAD_TYPE
+        return BAD_REF
     if name == "rows":
         return OK if rname == "table" else BAD_REF
     if name == "stat":
