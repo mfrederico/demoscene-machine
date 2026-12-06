@@ -18,9 +18,11 @@ use gpui_kit::component::{
     checkbox::Checkbox,
     input::{Input, InputState},
     label::Label,
+    scroll::ScrollableElement,
     separator::Separator,
     tag::Tag,
 };
+use gpui_kit::component::TitleBar;
 use gpui_kit::*;
 use std::{collections::HashMap, time::Duration};
 
@@ -167,7 +169,10 @@ impl Render for Page {
         } else {
             self.node(0, window, cx)
         };
-        div().id("page").size_full().bg(rgb(0xf8fafc)).overflow_y_scroll().child(body)
+        // the title bar gives the window its close / maximise buttons and a place to drag it by
+        div().size_full().flex().flex_col().bg(rgb(0xf8fafc))
+            .child(TitleBar::new().child(div().text_sm().child(format!("UI records: {}", self.recs.len()))))
+            .child(div().id("page").flex_1().overflow_y_scrollbar().child(body))
     }
 }
 
@@ -175,7 +180,7 @@ fn main() {
     let path = std::env::args().nth(1).unwrap_or_else(|| "/dev/shm/ui_records.txt".to_string());
     application().with_assets(assets::Assets).run(move |cx| {
         init(cx);
-        open_window(WindowOptions::default(), cx, |_, cx| {
+        open_window(TitleBar::window_options(), cx, |_, cx| {
             cx.new(|cx| {
                 cx.spawn(async move |this, cx| {
                     loop {
