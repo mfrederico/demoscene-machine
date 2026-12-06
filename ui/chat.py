@@ -282,6 +282,8 @@ def main():
             current = name
             words = slug(" ".join(said))
             known = [d for d in keeps(but=name) if slug(d["table"]) in words or slug(d["one"]) in words]
+            if re.search(r"\b(buttons?|links?|menu|nav)\b", " ".join(said), re.I):
+                known = []                                     # a page of buttons or links names other pages, not data
             if known:
                 print("  using " + ", ".join(d["table"] for d in known))
             build(name, (chat_gen.keeps(known) + "\n" if known else "") + "\n".join(said))
