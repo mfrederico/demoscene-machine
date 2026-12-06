@@ -309,9 +309,12 @@ def main():
     ap.add_argument("--ask", default=None, help="a request of your own; the page is written to ui/out/ask.html")
     ap.add_argument("--trace", action="store_true")
     ap.add_argument("--stream", default=None, help="with --ask: write accepted records here as they arrive (see gui/)")
+    ap.add_argument("--view", action="store_true", help="with --ask: open the native viewer on the stream (implies --stream)")
     ap.add_argument("--pace", type=float, default=0.05, help="pause after each record or word, so the window can be watched filling")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
+    if args.view and not args.stream:
+        args.stream = "/dev/shm/ui_records.txt"
     device = "cuda"
     torch.manual_seed(args.seed)
     ck = pathlib.Path(args.ckpt or ROOT / f"ui/ckpt_{args.mode}")
@@ -388,6 +391,14 @@ def main():
                     super().say(piece); self.flush()
             live = Live()
             pathlib.Path(args.stream).write_text("")
+            if args.view:                                  # open the native window on the stream (it outlives this script)
+                import subprocess
+                exe = ROOT / "gui/target/release/records-view"
+                if exe.exists():
+                    subprocess.Popen([str(exe), args.stream], start_new_session=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                    time.sleep(1.5)
+                else:
+                    print(f"no viewer at {exe}: build it with  cd gui && cargo build --release")
             print(req)
         pg, used, ended = generate(model, emb, heads, hook, data, req, device, trace=tr, page=live)
         for t in tr or []:
