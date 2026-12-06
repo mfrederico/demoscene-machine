@@ -381,7 +381,7 @@ def main():
         if args.stream:                                    # for the native viewer (gui/): every accepted record, as it lands
             class Live(ui.Page):
                 def flush(self):
-                    pathlib.Path(args.stream).write_text("".join(f"{n}\t{p}\t{v}\t{t}\n" for n, p, v, t in self.tree()))
+                    pathlib.Path(args.stream).write_text("".join(f"{n}\t{p}\t{v}\t0\t{t}\n" for n, p, v, t in self.tree()))
                     time.sleep(args.pace)
 
                 def add(self, *a):

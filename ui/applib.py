@@ -1,0 +1,128 @@
+"""App records: UI records that also say what data a window keeps and what its controls do.
+
+A page record (ui/uilib.py) is kind | parent | variant. An app record has one more slot:
+
+    ref       the record this one is about (0 = nothing)
+
+and five more kinds. With them the model describes a small working tool, not a picture of one:
+
+    table     a set of rows the tool keeps (words = its name); goes straight under the page
+    field     one column of a table: text, number, date, yes/no, choice (words = its name)
+    form      ref = the table it adds rows to
+    input, textarea, select, checkbox
+              ref = the field the control fills in
+    save      a button; ref = the form whose values it stores as a new row
+    rows      every row of a table (ref = the table); variant 1 adds a delete button per row
+    stat      a number worked out from the data: count of a table, sum or average of a number field
+
+Nothing here is code. The runtime that stores rows and redraws lists is fixed and lives in the
+viewer (gui/); the records only wire it up. The CPU checks every wire as it arrives: a control
+bound to a field that does not exist, or to one of the wrong type, is rejected with the reason,
+the same way a record with a bad parent is.
+"""
+import uilib as ui
+
+# name, is a container, number of variants, what it may hold, needs text
+KINDS = ui.KINDS + [
+    ("table", True, 1, ("field",), True),
+    ("field", False, 5, None, True),       # text, number, date, yes/no, choice
+    ("rows", False, 2, None, False),       # plain, with delete buttons
+    ("stat", False, 3, None, True),        # count, sum, average; text = label
+    ("save", False, 2, None, True),        # primary, secondary; text = label
+]
+NAMES = [k[0] for k in KINDS]
+KIND = {n: i for i, n in enumerate(NAMES)}
+END = len(KINDS)
+N_KIND, N_PARENT, N_VARIANT, N_REF = 32, 64, 8, 64
+assert END < N_KIND
+ONLY_IN = {"option": "select", "item": "list", "field": "table", "table": "page"}
+FIELD_T = ["text", "number", "date", "yes/no", "choice"]
+TEXT, NUMBER, DATE, YESNO, CHOICE = range(5)
+
+OK, BAD_PARENT, BAD_NESTING, BAD_VARIANT, BAD_REF, BAD_TYPE = range(6)
+REPLY = ["ok", "no such parent", "that parent cannot hold this", "no such variant",
+         "that is not something this can refer to", "the field's type does not fit this control"]
+
+
+def fits(name, variant, ftype):
+    """Can this control edit a field of this type?"""
+    if name == "input":
+        return ftype == {3: NUMBER, 5: DATE}.get(variant, TEXT)
+    return ftype == {"textarea": TEXT, "select": CHOICE, "checkbox": YESNO}[name]
+
+
+def form_of(records, parent):
+    """The nearest form above a record whose parent is `parent` (None if there is none)."""
+    while parent:
+        if NAMES[records[parent][0]] == "form":
+            return parent
+        parent = records[parent][1]
+    return None
+
+
+def validate(records, kind, parent, variant, ref):
+    """Would this record be accepted as number len(records)? records = [(kind, parent, variant, ref)]"""
+    k = len(records)
+    if kind >= len(KINDS) or k >= N_PARENT:
+        return BAD_NESTING
+    name = NAMES[kind]
+    if k == 0:
+        return OK if (name, parent, ref) == ("page", 0, 0) else BAD_NESTING if name != "page" else BAD_PARENT
+    if parent >= k:
+        return BAD_PARENT
+    pname, pcont, _, holds, _ = KINDS[records[parent][0]]
+    if name == "page" or not pcont or (holds and name not in holds) or (name in ONLY_IN and pname != ONLY_IN[name]) \
+            or (holds is None and name in ("option", "item", "field")):
+        return BAD_NESTING
+    if variant >= KINDS[kind][2]:
+        return BAD_VARIANT
+    if ref >= k:
+        return BAD_REF
+    rname = NAMES[records[ref][0]] if ref else None
+    if name == "form":
+        return OK if rname in (None, "table") else BAD_REF
+    if name in ("input", "textarea", "select", "checkbox"):
+        if not ref:
+            return OK
+        f = form_of(records, parent)
+        if rname != "field" or f is None or records[f][3] != records[ref][1]:
+            return BAD_REF                                  # not a field, or not a field of the table this form adds to
+        return OK if fits(name, variant, records[ref][2]) else BAD_TYPE
+    if name == "rows":
+        return OK if rname == "table" else BAD_REF
+    if name == "stat":
+        if variant == 0:
+            return OK if rname == "table" else BAD_REF
+        if rname != "field":
+            return BAD_REF
+        return OK if records[ref][2] == NUMBER else BAD_TYPE
+    if name == "save":
+        return OK if rname == "form" and records[ref][3] else BAD_REF
+    return OK if not ref else BAD_REF
+
+
+class App:
+    """The records accepted so far."""
+
+    def __init__(self):
+        self.records, self.text, self.rejected = [], [], 0
+
+    def add(self, kind, parent, variant, ref):
+        r = validate(self.records, kind, parent, variant, ref)
+        if r == OK:
+            self.records.append((kind, parent, variant, ref))
+            self.text.append("")
+        else:
+            self.rejected += 1
+        return r
+
+    def say(self, piece):
+        if self.text:
+            self.text[-1] += piece
+
+    def tree(self):
+        return [(NAMES[k], p, v, r, t.strip()) for (k, p, v, r), t in zip(self.records, self.text)]
+
+    def stream(self):
+        """What the viewer reads: one accepted record per line."""
+        return "".join(f"{n}\t{p}\t{v}\t{r}\t{t}\n" for n, p, v, r, t in self.tree())
