@@ -1,33 +1,5 @@
 page	0	0	0	
-table	0	0	0	Website visits
-field	1	0	0	Page
-field	1	0	0	Links
-field	1	0	0	Page
-field	1	0	0	URL
-field	1	1	0	Speed
-field	1	3	0	Back
-field	1	4	0	Type
-heading	0	0	0	Website visits
-grid	0	1	0	
-card	10	0	0	
-stat	11	0	1	Total website visits
-card	10	0	0	
-stat	13	2	6	Average speed
-card	0	0	0	
-heading	15	1	0	Add visit
-form	15	0	1	
-input	17	0	2	Page
-input	17	0	3	Links
-input	17	0	4	Page
-input	17	0	5	URL
-input	17	3	6	Speed
-checkbox	17	0	7	Back
-select	17	0	8	Type
-option	24	0	0	Blog
-option	24	0	0	News
-option	24	0	0	Events
-row	17	2	0	
-save	28	0	17	Add visit
-card	0	0	0	
-heading	30	2	0	All website visits
-rows	30	1	1	
+stack	0	1	0	
+link	1	0	0	page1
+link	1	0	0	page 2
+link	1	0	0	page 3

@@ -1,16 +1,22 @@
 page	0	0	0	
-table	0	0	0	Parts orders
-field	1	0	0	Part
-field	1	1	0	Quantity
-field	1	3	0	Shelf
-heading	0	0	0	Parts orders
-grid	0	1	0	
-card	6	0	0	
-stat	7	0	1	Total parts orders
-card	6	0	0	
-stat	9	1	3	Total quantity
+table	0	0	0	Visitors
+field	1	0	0	Visitor name
+field	1	0	0	Company
+field	1	3	0	Signed in
+field	1	2	0	Date
+heading	0	0	0	Visitors
+grid	0	0	0	
+card	7	0	0	
+stat	8	0	1	Total visitors
 card	0	0	0	
-heading	11	1	0	Add order
-form	11	0	1	
-input	13	0	2	Part
-input	13	3	3	Quantity
+heading	10	1	0	Add visitor
+form	10	0	1	
+input	12	0	2	Visitor name
+input	12	0	3	Company
+checkbox	12	0	4	Signed in
+input	12	5	5	Date
+row	12	2	0	
+save	17	0	12	Add visitor
+card	0	0	0	
+heading	19	2	0	All visitors
+rows	19	1	1	

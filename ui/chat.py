@@ -51,7 +51,7 @@ def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("app", help="the app's folder (made if missing)")
     ap.add_argument("--model", default="Qwen/Qwen3.5-0.8B")
-    ap.add_argument("--ckpt", default=str(ROOT / "ui/ckpt_words"))
+    ap.add_argument("--ckpt", default=str(ROOT / "ui/ckpt_chat"))
     ap.add_argument("--pace", type=float, default=0.02)
     ap.add_argument("--no-view", action="store_true")
     ap.add_argument("--say", action="append", default=[], help="a line to run as if typed (repeatable); then exit")
