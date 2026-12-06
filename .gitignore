@@ -20,3 +20,4 @@ ui/out/
 gui/target/
 ui/run_*.log
 apps/
+out/

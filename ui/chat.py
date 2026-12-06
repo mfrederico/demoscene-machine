@@ -10,6 +10,7 @@ Then, at the prompt:
     /data parts.csv                                  use a CSV file or an SQLite database for the app's rows
     orders: a page that lists the parts              (a page over a table the app already has)
     /sink                                            add the kitchen-sink pages (every component)
+    /export out/myapp tailwind                       write the app as a Go web project (ui/export_web.py)
     /pages   /show stock   /drop stock   /quit
 
 Each page is a file of records in the app folder (`stock.records`), next to what was asked for
@@ -166,6 +167,10 @@ def main():
                 continue
             (app_dir / "data.dsn").write_text(str(path) + "\n")
             print("  " + chat_gen.keeps(keeps()))
+        elif line.startswith("/export"):
+            import export_web
+            parts = line.split()
+            export_web.export(app_dir, parts[1] if len(parts) > 1 else f"out/{app_dir.resolve().name}", parts[2] if len(parts) > 2 else "bootstrap")
         elif line.startswith("/show"):
             f = app_dir / f"{(line.split() + [current])[1]}.records"
             print("".join(f"  {i}: {l}" for i, l in enumerate(f.read_text().replace(chr(9), " ").splitlines(True))) if f.exists() else "  no such page")
@@ -173,7 +178,7 @@ def main():
             for ext in ("records", "request"):
                 (app_dir / f"{(line.split() + [''])[1]}.{ext}").unlink(missing_ok=True)
         elif line.startswith("/"):
-            print("  /pages  /show NAME  /drop NAME  /data FILE  /sink  /quit")
+            print("  /pages  /show NAME  /drop NAME  /data FILE  /sink  /export [DIR [bootstrap|tailwind]]  /quit")
         else:
             m = re.match(r"^([A-Za-z0-9][A-Za-z0-9 _-]{0,30}):\s+(.*)$", line)
             name, text = (m.group(1).strip().lower().replace(" ", "-"), m.group(2)) if m else (current, line)
