@@ -19,10 +19,11 @@ use gpui_kit::component::{
     input::{Input, InputState},
     label::Label,
     scroll::ScrollableElement,
+    select::{Select, SelectState},
     separator::Separator,
     tag::Tag,
 };
-use gpui_kit::component::TitleBar;
+use gpui_kit::component::{IndexPath, TitleBar};
 use gpui_kit::*;
 use std::{collections::HashMap, time::Duration};
 
@@ -53,6 +54,7 @@ struct Page {
     path: String,
     recs: Vec<Rec>,
     inputs: HashMap<usize, Entity<InputState>>,
+    selects: HashMap<usize, (Vec<SharedString>, Entity<SelectState<Vec<SharedString>>>)>,
 }
 
 const BORDER: u32 = 0xcbd5e1;
@@ -134,12 +136,21 @@ impl Page {
                     .into_any_element()
             }
             "select" => {
-                // drawn plainly for now: the label and the choices it was given
-                let first = (1..self.recs.len()).find(|&c| self.recs[c].parent == i).map(|c| self.recs[c].text.clone()).unwrap_or_default();
+                // its options are the records under it; they arrive one at a time, so the
+                // dropdown is rebuilt whenever the list has grown
+                let opts: Vec<SharedString> = (1..self.recs.len())
+                    .filter(|&c| self.recs[c].parent == i)
+                    .map(|c| SharedString::from(self.recs[c].text.clone()))
+                    .collect();
+                if self.selects.get(&i).map(|(o, _)| o != &opts).unwrap_or(true) {
+                    let first = if opts.is_empty() { None } else { Some(IndexPath::default()) };
+                    let state = cx.new(|cx| SelectState::new(opts.clone(), first, window, cx));
+                    self.selects.insert(i, (opts, state));
+                }
+                let state = self.selects[&i].1.clone();
                 div().flex().flex_col().gap_1()
                     .child(Label::new(t))
-                    .child(div().flex().justify_between().px_3().py_2().rounded_md().border_1().border_color(rgb(BORDER))
-                        .child(SharedString::from(first)).child("v"))
+                    .child(Select::new(&state))
                     .into_any_element()
             }
             "option" => div().into_any_element(),
@@ -193,6 +204,7 @@ fn main() {
                             if now != page.recs {
                                 if now.len() < page.recs.len() {
                                     page.inputs.clear();
+                                    page.selects.clear();
                                 }
                                 page.recs = now;
                                 cx.notify();
@@ -204,7 +216,7 @@ fn main() {
                     }
                 })
                 .detach();
-                Page { path, recs: vec![], inputs: HashMap::new() }
+                Page { path, recs: vec![], inputs: HashMap::new(), selects: HashMap::new() }
             })
         })
         .expect("Failed to open window");
