@@ -22,14 +22,16 @@ This is an experiment, not a product. See [Status](#status) for what does and do
    28-instruction boot stub (`chipset/bare/stub.S`) that waits for an address to jump to and records
    traps. The screen is black.
 2. `runner/bincode_run --bare` loads the model (llama.cpp) and lets it generate.
-3. The model probes the machine. If it is empty, the model writes its own runtime, about 115
-   instructions (150 with the synth): display driver, sine table, frame loop with timing, watchdog. It then runs it and
-   checks that it came up.
-4. The model writes full-screen effects, one routine per scene, each with its own pixel loops, and
+3. The model probes the machine. If it is empty, the model writes its own runtime, about 190
+   instructions: display driver, sine table, frame loop with timing, watchdog, a two-oscillator
+   synth and a text scroller. It then runs it and checks that it came up.
+4. The model writes a 32-step tune, a 5x5 font and a 64-character message as data. Music starts and
+   the message scrolls across the screen.
+5. The model writes full-screen effects, one routine per scene, each with its own pixel loops, and
    switches the runtime to each new one.
 
 If the machine is already running a runtime from an earlier session, the probe says so and the model
-skips straight to scenes.
+skips the runtime and font: a new tune, a new message, then scenes.
 
 ## Quick start
 
@@ -145,9 +147,9 @@ text is how it keeps its place; the machine only ever receives the 32-bit words 
 ## Training
 
 ```
-# 0.8B model from scratch, randomised runtimes (about an hour on a 6 GB GPU)
+# 0.8B model from scratch, randomised runtimes (a few hours on a 6 GB GPU)
 .venv/bin/python train/bare.py --model Qwen/Qwen3.5-0.8B --fresh --quant none --rank 32 --vary \
-    --ckpt train/ckpt_bare_small --steps 1500 --eval-every 250
+    --max-train-tokens 5500 --ckpt train/ckpt_bare_small --steps 3000 --eval-every 500
 
 # export for the C++ runner
 .venv/bin/python train/export_merged.py --model Qwen/Qwen3.5-0.8B --ckpt train/ckpt_bare_small/last \
@@ -161,27 +163,73 @@ sequences come out wrong.
 
 `train/bare_gen.py --vary --check 40` runs 40 generated reference demos on live QEMU and verifies them.
 
+## What training taught us
+
+Things that were not obvious and cost a run each:
+
+- **Number every line the model has to count.** Branch offsets came out wrong until instruction
+  lines carried their byte offset (`8c: bne s1, s10, -0x8c`). The tune ran past 32 steps until its
+  lines were numbered too.
+- **Train on windows as long as the scripts.** With 2,500-token training windows and 8,000-token
+  scripts, the text stayed right but the write head fired single wrong bits in backward branches,
+  and 5 of 8 demos crashed. With 5,500-token windows: 0 of 8.
+- **Fine-tune gently.** Continuing a working model at the full learning rate broke the
+  boot-or-not decision (0 of 8 booted). A third of the rate kept it.
+- **Check one line further than you think.** The probe check passed while the model picked the
+  right first word and then followed the wrong branch.
+- **A LoRA trained on a 4-bit base must be exported onto that same base** (`--nf4-base`).
+
+## Side experiments
+
+All in this repository, all small, none finished.
+
+**A denoiser for machine code** (`train/denoise.py`). A 1.8M-parameter network that sees a routine
+as rows of 32 bits and restores flipped bits, trained in 35 minutes on a CPU. On saved demos where
+the head fired a wrong bit (`train/crashed_runs/`), it restored 6 of 6 scenes it could address, and
+the four affected demos then ran every scene on the real machine. On unseen generated scenes it
+restored 249 of 258 damaged routines and wrongly changed 1 of 42 undamaged ones. Not in the C++
+runner.
+
+**UI records** (`ui/`). The same idea with a different target: the head fires one record per UI
+component (kind, parent, variant), a CPU-side validator answers each one, and an expander turns
+accepted records into HTML with Tailwind classes (`ui/uilib.py`) or a native window (`gui/`,
+GPUI Kit). On generated pages of about 20 components:
+
+| How the page is produced | Positions per page | Pages exactly right (40 held-out) |
+|---|---|---|
+| HTML written as text (not trained; token count only) | about 700 | - |
+| A text line per record, head alongside | about 210 | 48-100% across checkpoints |
+| One position per record, the validator's reply fed back in | about 50 | 42-80% across checkpoints |
+| All 64 slots at once, refined over passes | 5 passes | 0-8% |
+
+With one record damaged on its way to the validator, the one-position model still got the page right
+about as often as an undamaged one when it was told the reply, and never when it was not. The
+page scores swing between checkpoints; the training setup needs a decaying learning rate before
+these are final numbers. Requests are in one templated style.
+
+**A lookup table in place of the head** (`ui/datastore.py`). Storing middle-layer vectors with
+their records and decoding by nearest neighbour reached 88% of records right with 6,070 stored
+vectors, against 97.9% for the trained linear head.
+
 ## Status
 
-Works:
-- A 0.8B model (Qwen3.5-0.8B + LoRA) boots the empty machine with a runtime it writes itself, and
-  runs its own effects at 60-70 fps. About 126 tokens/s on an RTX 3060 laptop GPU; the boot takes
-  roughly 15 seconds.
-- The probe decides whether to boot or go straight to scenes.
-- **Sound** (newer checkpoint, `train/ckpt_bare_music2`, not yet in the published model): the model
-  writes a two-oscillator synth into its frame loop (33 instructions that send samples to the serial
-  port, which is wired to the sound card) and a 32-step tune as data. In 8 test boots, all 8 booted
-  and played; the notes of the written tune were found in the recorded audio. 7 of 8 tunes had the
-  right length, and one demo crashed in a later scene.
+Works (0.8B model, checkpoint `train/ckpt_bare_scroll4`):
+- Boots the empty machine with a runtime it writes itself and runs its own effects at 60-70 fps,
+  with its own synth playing its own tune and a scroller on screen. In 8 test boots: 8 booted, 8
+  played, 8 were still running at the token limit with no traps.
+- The probe decides whether to boot or go straight to a new tune and scenes.
+- About 126 tokens/s on an RTX 3060 laptop GPU. A full demo is about 9,000 tokens: roughly 25
+  seconds to the first sound and 45 to the first effect.
 
 Does not work yet:
-- **No ending.** The model does not emit END; the runner stops at `--max-new`.
-- **One faulting scene stops the demo.** The stub catches the trap, but the model has not been
-  trained to repair on the bare machine.
-- Past about five scenes the write head drifts from the text.
-- The first pixels appear only after the whole runtime is written.
+- **Scroller text.** The message on screen starts as the phrase the model announces and then
+  drifts into fragments (1 of 8 matched exactly).
+- **No reliable ending.** The model rarely emits END; the runner stops at `--max-new`.
+- **One faulting scene stops the demo**, music included. The denoiser above is not wired in, and
+  the model has not been trained to repair on the bare machine.
+- The published model on Hugging Face is the earlier silent one.
 
-The numbers here come from a handful of demos per model, not from a benchmark.
+The numbers here come from eight demos per model, not from a benchmark.
 
 ## Older stage
 
