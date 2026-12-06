@@ -207,6 +207,16 @@ about as often as an undamaged one when it was told the reply, and never when it
 page scores swing between checkpoints; the training setup needs a decaying learning rate before
 these are final numbers. Requests are in one templated style.
 
+**App records** (`ui/applib.py`, `ui/app_gen.py`, `ui/train_app.py`). UI records with a fourth
+slot, `ref`, and five more kinds (table, field, save, rows, stat), so the model describes a small
+working tool: what data it keeps, which control fills which field, which button stores a row,
+which list and figures show the rows. The viewer's fixed runtime keeps the rows in SQLite. The
+validator rejects a control bound to a missing field or one of the wrong type. On 40 held-out
+templated requests after 6,000 steps: 25 of 26 tools and 14 of 14 pages exactly right, about 48
+positions for 21 records; with one record damaged in transit, 98% still came out right.
+
+    .venv/bin/python ui/train_app.py --ask 9000011 --view     # the model builds a tool into a window
+
 **A lookup table in place of the head** (`ui/datastore.py`). Storing middle-layer vectors with
 their records and decoding by nearest neighbour reached 88% of records right with 6,070 stored
 vectors, against 97.9% for the trained linear head.
