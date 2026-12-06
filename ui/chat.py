@@ -7,6 +7,8 @@ Then, at the prompt:
     main: a page with three links, to stock, orders and help
     stock: I need to track parts: the part, how many we have, and the shelf
     stock: also whether it needs reordering          (builds the page again from both sentences)
+    /model customers: name, city, vip. orders: date, total. each order belongs to a customer
+                                                     decide the app's tables first (the data-model specialist)
     /data parts.csv                                  use a CSV file or an SQLite database for the app's rows
     orders: a page that lists the parts              (a page over a table the app already has)
     /sink                                            add the kitchen-sink pages (every component)
@@ -21,6 +23,9 @@ before they exist.
 Pages share data. Before each request the shell works out what the app already keeps (the tables
 of the data file, and tables that other pages declared) and, if the request names one of them,
 tells the model its columns, so the new page uses those and does not invent its own.
+
+A page that keeps its own rows is called what you called it: "I need to track visitors: ..." keeps
+"Visitors" whatever the model wrote, and the name stays put when the page is rebuilt.
 
 What a refinement is today: the page's requests are joined and the page is built again from
 scratch. The model is not yet trained to edit records that are already there.
@@ -57,6 +62,7 @@ def main():
     ap.add_argument("app", help="the app's folder (made if missing)")
     ap.add_argument("--model", default="Qwen/Qwen3.5-0.8B")
     ap.add_argument("--ckpt", default=str(ROOT / "ui/ckpt_chat2"))
+    ap.add_argument("--model-ckpt", default=str(ROOT / "ui/ckpt_model"), help="the data-model specialist, for /model")
     ap.add_argument("--pace", type=float, default=0.02)
     ap.add_argument("--no-view", action="store_true")
     ap.add_argument("--say", action="append", default=[], help="a line to run as if typed (repeatable); then exit")
@@ -111,17 +117,97 @@ def main():
         if links:
             print("  links: " + ", ".join(links) + (f"   (no page yet for: {', '.join(missing)})" if missing else ""))
 
-    def keeps():
-        """Every table the app already has: the data file's, then those declared on its pages."""
+    NAME = re.compile(r"\b(?:keep track of|track of|tracker for|log of|list of|track|tracking|log|record|keep)\s+(?:(?:of|my|our|the|all|some)\s+)*"
+                      r"(?!(?:with|for|so|that|when|it|them|each|every|what|how|who|which|where)\b)([a-z][a-z ]{1,28}?)\s*(?::|,|\.|;|\?|!| with\b| -|$)", re.I)
+
+    def settle(name, first):
+        """Call the page's own table what the person called it, and keep that name across rebuilds."""
+        out, pin = app_dir / f"{name}.records", app_dir / f"{name}.table"
+        recs = [l.split("\t") for l in out.read_text().splitlines()]
+        tabs = [r for r in recs if r[0] == "table"]
+        if len(tabs) != 1:
+            return
+        old = tabs[0][4]
+        m = NAME.search(first)
+        want = pin.read_text().strip() if pin.exists() else m.group(1).strip().capitalize() if m else old
+        if slug(dsn.singular(want)) == slug(dsn.singular(old)):      # the same name, give or take an s: keep the model's
+            want = old
+        pin.write_text(want + "\n")
+        if want == old:
+            return
+        one = dsn.singular(want)
+        for r in recs:
+            if r[0] == "table" or (r[0] == "heading" and r[4] == old):
+                r[4] = want
+            elif r[4].lower().endswith(old.lower()) and r[0] in ("heading", "stat"):
+                r[4] = r[4][:len(r[4]) - len(old)] + want.lower()
+            elif r[4].startswith("Add ") and r[0] in ("heading", "save"):
+                r[4] = "Add " + one
+        out.write_text("".join("\t".join(r) + "\n" for r in recs))
+        print(f"  called {want} (the model wrote {old})")
+
+    spec = {}
+
+    def schema(text):
+        """The data-model specialist: a description -> the app's tables (data.model)."""
+        ck = pathlib.Path(a.model_ckpt)
+        if not (ck / "lora").exists():
+            return print(f"  no data-model specialist at {ck}")
+        if not spec:
+            model.load_adapter(str(ck / "lora"), adapter_name="schema")
+            spec["heads"] = ta.Heads(base.config.get_text_config().hidden_size).to("cuda")
+            spec["heads"].load_state_dict(torch.load(ck / "heads.pt", map_location="cuda"))
+        model.set_adapter("schema")
+        hook.heads = spec["heads"]
+        try:
+            app, used, ended = ta.generate(model, emb, spec["heads"], hook, data, text, "cuda")
+        finally:
+            model.set_adapter("default")
+            hook.heads = heads
+        tree = app.tree()
+        (app_dir / "data.model").write_text(app.stream())
+        (app_dir / "data.model.request").write_text(text + "\n")
+        print(f"  {sum(x[0] == 'table' for x in tree)} tables in {used} positions" + ("" if ended else "  (did not finish)"))
+        for i, x in enumerate(tree):
+            if x[0] == "table":
+                fs = [(k, y) for k, y in enumerate(tree) if y[0] == "field" and y[1] == i]
+                print(f"  {x[4]}: " + ", ".join(
+                    y[4] + " (" + (al.FIELD_T[y[2]] if y[2] < 4 else "/".join(o[4] for o in tree if o[0] == "option" and o[1] == k) if y[2] == 4 else "-> " + tree[y[3]][4]) + ")" for k, y in fs))
+
+    def modelled():
+        """The tables of data.model, in the shape the pages are told about them. A link is told as text for now."""
+        f = app_dir / "data.model"
+        recs = [l.split("\t") for l in f.read_text().splitlines()] if f.exists() else []
         out = []
+        for i, r in enumerate(recs):
+            if r[0] == "table":
+                fields = []
+                for k, x in enumerate(recs):
+                    if x[0] == "field" and int(x[1]) == i:
+                        t = al.FIELD_T[int(x[2])]
+                        fd = dict(name=x[4], type="text" if t == "link" else t)
+                        if t == "choice":
+                            fd["options"] = [y[4] for y in recs if y[0] == "option" and int(y[1]) == k] or ["Yes", "No"]
+                        if t == "number":
+                            fd["figure"] = "sum"
+                        fields.append(fd)
+                out.append(dict(table=r[4], one=dsn.singular(r[4]), fields=fields))
+        return out
+
+    def keeps(but=None):
+        """Every table the app already has: the data model's, the data file's, then those declared on its pages
+        (not on the page `but`, which is about to be rebuilt)."""
+        out = modelled()
         f = app_dir / "data.dsn"
         if f.exists():
             path = pathlib.Path(f.read_text().strip())
             try:
-                out += dsn.introspect(path if path.is_absolute() else app_dir / path)
+                out += [d for d in dsn.introspect(path if path.is_absolute() else app_dir / path) if slug(d["table"]) not in [slug(o["table"]) for o in out]]
             except Exception as e:  # noqa: BLE001
                 print(f"  could not read {path}: {e}")
         for page in app_dir.glob("*.records"):
+            if page.stem == but:
+                continue
             recs = [l.split("\t") for l in page.read_text().splitlines()]
             for i, r in enumerate(recs):
                 if r[0] == "table" and slug(r[4]) not in [slug(d["table"]) for d in out]:
@@ -160,6 +246,12 @@ def main():
             for name, recs in zip(kitchen_sink.PAGES, [kitchen_sink.basics(), kitchen_sink.layout(), kitchen_sink.data()]):
                 (app_dir / f"{name}.records").write_text(gen.check(recs).stream())
             print("  added " + ", ".join(kitchen_sink.PAGES))
+        elif line.startswith("/model"):
+            text = line[len("/model"):].strip()
+            if text:
+                schema(text)
+            else:
+                print("  " + (chat_gen.keeps(modelled()) if modelled() else "/model what the app keeps, in your own words"))
         elif line.startswith("/data"):
             path = pathlib.Path(line.split(None, 1)[1]).expanduser().resolve() if len(line.split()) > 1 else None
             if path is None or not path.exists():
@@ -175,22 +267,26 @@ def main():
             f = app_dir / f"{(line.split() + [current])[1]}.records"
             print("".join(f"  {i}: {l}" for i, l in enumerate(f.read_text().replace(chr(9), " ").splitlines(True))) if f.exists() else "  no such page")
         elif line.startswith("/drop"):
-            for ext in ("records", "request"):
+            for ext in ("records", "request", "table"):
                 (app_dir / f"{(line.split() + [''])[1]}.{ext}").unlink(missing_ok=True)
         elif line.startswith("/"):
-            print("  /pages  /show NAME  /drop NAME  /data FILE  /sink  /export [DIR [bootstrap|tailwind]]  /quit")
+            print("  /pages  /show NAME  /drop NAME  /model WORDS  /data FILE  /sink  /export [DIR [bootstrap|tailwind]]  /quit")
         else:
             m = re.match(r"^([A-Za-z0-9][A-Za-z0-9 _-]{0,30}):\s+(.*)$", line)
             name, text = (m.group(1).strip().lower().replace(" ", "-"), m.group(2)) if m else (current, line)
             req = app_dir / f"{name}.request"
             said = (req.read_text().splitlines() if req.exists() and not m else []) + [text]   # `name:` starts the page over; a bare line adds to it
             req.write_text("\n".join(said) + "\n")
+            if m:
+                (app_dir / f"{name}.table").unlink(missing_ok=True)   # a fresh start may be about something else
             current = name
             words = slug(" ".join(said))
-            known = [d for d in keeps() if slug(d["table"]) in words or slug(d["one"]) in words]
+            known = [d for d in keeps(but=name) if slug(d["table"]) in words or slug(d["one"]) in words]
             if known:
                 print("  using " + ", ".join(d["table"] for d in known))
             build(name, (chat_gen.keeps(known) + "\n" if known else "") + "\n".join(said))
+            if not known:
+                settle(name, said[0])
 
 
 if __name__ == "__main__":
