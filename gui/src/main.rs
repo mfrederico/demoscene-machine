@@ -85,6 +85,7 @@ struct Page {
     allowed: HashSet<String>,
     blocked: HashSet<String>,
     last: String,
+    changed: Instant,
     tx: mpsc::Sender<Msg>,
     rx: mpsc::Receiver<Msg>,
 }
@@ -246,7 +247,9 @@ impl Page {
             cx.notify();
         }
         let now = Instant::now();
-        let wants: Vec<(String, bool, Option<u64>)> = self.recs.iter().filter_map(|r| match (r.kind.as_str(), r.variant) {
+        // the newest record may still be receiving its words: a half-written URL is not asked for
+        let settled = if now.duration_since(self.changed) > Duration::from_secs(1) { self.recs.len() } else { self.recs.len().saturating_sub(1) };
+        let wants: Vec<(String, bool, Option<u64>)> = self.recs[..settled].iter().filter_map(|r| match (r.kind.as_str(), r.variant) {
             ("api", 0) => Some((r.text.clone(), false, None)),
             ("api", 1) => Some((r.text.clone(), false, Some(2))),
             ("api", 2) => Some((r.text.clone(), false, Some(10))),
@@ -631,6 +634,7 @@ fn main() {
                                     page.checks.clear();
                                 }
                                 page.recs = now;
+                                page.changed = Instant::now();
                                 cx.notify();
                             }
                             page.tick(cx);
@@ -644,7 +648,7 @@ fn main() {
                 let (tx, rx) = mpsc::channel();
                 Page { path, recs: vec![], inputs: HashMap::new(), selects: HashMap::new(), checks: HashMap::new(), db: open_db(),
                        fetched: HashMap::new(), pictures: HashMap::new(), asked: HashMap::new(), flying: HashSet::new(),
-                       allowed: HashSet::new(), blocked: HashSet::new(), last: String::new(), tx, rx }
+                       allowed: HashSet::new(), blocked: HashSet::new(), last: String::new(), changed: Instant::now(), tx, rx }
             })
         })
         .expect("Failed to open window");
