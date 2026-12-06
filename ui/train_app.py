@@ -102,6 +102,8 @@ def corrupt(rng, recs, k):
                 continue
             bad = (kind, rng.choice(leaves), v, r)
         elif how == 2:
+            if al.KINDS[kind][2] >= al.N_VARIANT:          # every variant number is real: nothing to get wrong
+                continue
             bad = (kind, p, rng.randrange(al.KINDS[kind][2], al.N_VARIANT), r)
         elif how == 3:                                     # refers to the wrong thing
             bad = (kind, p, v, rng.randrange(1, al.N_REF))
