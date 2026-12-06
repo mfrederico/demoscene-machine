@@ -119,8 +119,8 @@ def corrupt(rng, recs, k):
 
 
 class Data:
-    def __init__(self, tok):
-        self.tok = tok
+    def __init__(self, tok, p_natural=0.0):
+        self.tok, self.p_natural = tok, p_natural
         self.end = tok.convert_tokens_to_ids("<|im_end|>")
         (self.nl,) = tok("\n", add_special_tokens=False)["input_ids"]
 
@@ -135,7 +135,7 @@ class Data:
         """Teacher-forced sequence for one request. -> ids, LM labels, head targets {pos: record or None},
         middle-layer replies [(pos, feat)], input replies [(pos, feat)]"""
         rng = random.Random(seed)
-        req, recs = gen.example(seed)
+        req, recs = gen.example(seed, p_natural=self.p_natural)
         bugs = set(rng.sample(range(1, len(recs)), min(len(recs) - 1, rng.choice([1, 1, 2])))) if rng.random() < p_bug else set()
         ids = self.prompt(req)
         lab = [-100] * len(ids)
@@ -254,12 +254,14 @@ def main():
     ap.add_argument("--rank", type=int, default=32)
     ap.add_argument("--eval-every", type=int, default=500)
     ap.add_argument("--eval-n", type=int, default=40)
+    ap.add_argument("--eval-natural", type=int, default=140)
     ap.add_argument("--eval-only", action="store_true")
     ap.add_argument("--ask", default=None, help="a request of your own, or the number of a test request")
     ap.add_argument("--trace", action="store_true")
     ap.add_argument("--stream", default=None, help="with --ask: write accepted records here as they arrive (see gui/)")
     ap.add_argument("--view", action="store_true", help="with --ask: open the native viewer on the stream")
     ap.add_argument("--pace", type=float, default=0.05, help="pause after each record or word, so the window can be watched filling")
+    ap.add_argument("--natural", type=float, default=0.0, help="share of non-page examples that are requests in ordinary words (ui/data)")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
     if args.view and not args.stream:
@@ -291,7 +293,7 @@ def main():
     layers = _decoder_layers(base)
     layers[len(layers) // 2].register_forward_hook(hook)
     emb = model.get_input_embeddings()
-    data = Data(tok)
+    data = Data(tok, args.natural)
 
     @torch.no_grad()
     def evaluate(tag, n=args.eval_n):
@@ -314,6 +316,27 @@ def main():
         print(f"[eval {tag}] exactly right: tools {res['tool'][0]}/{res['tool'][1]}, pages {res['page'][0]}/{res['page'][1]}; "
               f"ended {m['ended']:.0%}; {m['positions']:.0f} positions for {m['records']:.1f} records; "
               f"one record damaged in transit: still right {m['fault_fixed']:.0%}", flush=True)
+        if args.natural:
+            # requests in ordinary words for kinds of tool that were never trained on. For the ones that name
+            # fields there is a right answer: `wiring` ignores the words on the components, `exact` does not.
+            # For the vague ones there is none: count the tools that came out complete and valid.
+            held = gen.held_out()[:args.eval_natural]
+            r = dict(ask=0, wiring=0, exact=0, vague=0, whole=0)
+            for sort, req, recs in held:
+                app, _, ended = generate(model, emb, heads, hook, data, req, device)
+                got = app.tree()
+                if sort == "ask":
+                    r["ask"] += 1
+                    r["wiring"] += ended and [x[:4] for x in got] == [x[:4] for x in recs]
+                    r["exact"] += ended and got == recs
+                else:
+                    kinds = [x[0] for x in got]
+                    r["vague"] += 1
+                    r["whole"] += ended and all(k in kinds for k in ("table", "field", "form", "save", "rows"))
+            m.update(natural_wiring=r["wiring"] / max(1, r["ask"]), natural_exact=r["exact"] / max(1, r["ask"]), vague_whole=r["whole"] / max(1, r["vague"]))
+            m["exact"] = (m["exact"] + m["natural_wiring"]) / 2      # what "best checkpoint" goes by
+            print(f"   ordinary words, unseen kinds of tool: of {r['ask']} that name fields, wiring right {r['wiring']}, "
+                  f"labels too {r['exact']}; of {r['vague']} that name none, {r['whole']} gave a complete tool", flush=True)
         model.train()
         return m
 

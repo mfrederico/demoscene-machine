@@ -247,12 +247,104 @@ def console(rng):
     return "Build this tool. " + req, b.recs
 
 
-def example(seed, p_page=0.25, p_console=0.35):
+# ---------------------------------------------------------------------- requests in ordinary words
+
+# ui/data/natural_*.jsonl: several hundred kinds of tool, each with requests the way people type
+# them (written by a larger model to ui/data/BRIEF.md). Two sorts:
+#   asks    name what to keep track of, in ordinary words. The model has to work out each field's
+#           label and type (cost -> number, "tick it off when ready" -> yes/no) and whether a
+#           total or an average of it means anything.
+#   vague   name no fields at all. The model has to decide what such a tool would hold.
+# The layout is not asked for, so there is one fixed layout: heading, figures, a form, the list.
+TYPES = {"text": T, "number": N, "date": D, "yes/no": Y, "choice": C}
+
+
+def load_natural():
+    """-> (training tools, held-out tools). A tool is held out whole, with all its requests."""
+    import json
+    import zlib
+    seen, train, held = set(), [], []
+    for f in sorted((pathlib.Path(__file__).resolve().parent / "data").glob("natural_*.jsonl")):
+        for line in f.read_text().splitlines():
+            try:
+                d = json.loads(line)
+                fields = {x["name"]: x for x in d["fields"]}
+                ok = (d["table"].lower() not in seen and 2 <= len(fields) <= 8 and all(x["type"] in TYPES for x in d["fields"])
+                      and all(2 <= len(x["options"]) <= 4 for x in d["fields"] if x["type"] == "choice")
+                      and all(a["fields"] and all(n in fields for n in a["fields"]) for a in d["asks"])
+                      and all(o.lower() in a["text"].lower() for a in d["asks"] for n in a["fields"] for o in fields[n].get("options", [])))
+            except (ValueError, KeyError, TypeError):
+                ok = False
+            if ok:
+                seen.add(d["table"].lower())
+                (held if zlib.crc32(d["table"].encode()) % 12 == 0 else train).append(d)
+    return train, held
+
+
+def natural(d, names):
+    """The tool for a request that asks for these fields of d, in this order."""
+    b = Build()
+    spec = {x["name"]: x for x in d["fields"]}
+    fields = []
+    for n in names:
+        x = spec[n]
+        t = TYPES[x["type"]]
+        fields.append((n, t, x["options"]) if t == C else (n, t, None, True) if x.get("long") and t == T else (n, t))
+    t = b.add("table", 0, 0, d["table"])
+    ids = [b.add("field", t, f[1], f[0]) for f in fields]
+    b.add("heading", 0, 0, d["table"])
+    stats = [(0, t, f"Total {d['table'].lower()}")]
+    for f, i in zip(fields, ids):                               # a figure only where one means something
+        how = spec[f[0]].get("figure", "none") if f[1] == N else "none"
+        if how in ("sum", "average") and len(stats) < 3:
+            stats.append((1, i, f"Total {f[0].lower()}") if how == "sum" else (2, i, f"Average {f[0].lower()}"))
+    g = b.add("grid", 0, len(stats) - 1)
+    for v, r, label in stats:
+        b.add("stat", b.add("card", g, 0), v, label, r)
+    c = b.add("card", 0, 0)
+    b.add("heading", c, 1, f"Add {d['one']}")
+    form = b.add("form", c, 0, "", t)
+    for f, i in zip(fields, ids):
+        control(b, form, f, i)
+    b.add("save", b.add("row", form, 2), 0, f"Add {d['one']}", form)
+    c = b.add("card", 0, 0)
+    b.add("heading", c, 2, f"All {d['table'].lower()}")
+    b.add("rows", c, 1, "", t)
+    return b.recs
+
+
+NATURAL = None
+
+
+def natural_example(rng, held=False):
+    global NATURAL
+    NATURAL = NATURAL or load_natural()
+    d = rng.choice(NATURAL[int(held)])
+    if rng.random() < 0.6:
+        a = rng.choice(d["asks"])
+        return a["text"], natural(d, a["fields"])
+    return rng.choice(d["vague"]), natural(d, [x["name"] for x in d["fields"]])
+
+
+def held_out():
+    """Every request of every held-out tool. -> [(sort, request, records)]"""
+    global NATURAL
+    NATURAL = NATURAL or load_natural()
+    out = []
+    for d in NATURAL[1]:
+        out += [("ask", a["text"], natural(d, a["fields"])) for a in d["asks"]]
+        out += [("vague", v, natural(d, [x["name"] for x in d["fields"]])) for v in d["vague"]]
+    return out
+
+
+def example(seed, p_page=0.2, p_console=0.35, p_natural=0.0):
     """-> (request, records). records = [(kind name, parent, variant, ref, words)], record 0 is the page."""
     rng = random.Random(seed)
     if rng.random() < p_page:
         req, recs = pg.page(seed)
         return req, [(n, p, v, 0, t) for n, p, v, t in recs]
+    if rng.random() < p_natural:
+        return natural_example(rng)
     while True:
         req, recs = (console if rng.random() < p_console else tool)(rng)
         if len(recs) <= 60:
@@ -277,11 +369,21 @@ if __name__ == "__main__":
     ap.add_argument("--check", type=int, default=0)
     ap.add_argument("--stream", type=int, default=None)
     ap.add_argument("--console", type=float, default=0.35, help="share of tools that talk to HTTP addresses (1 = only those)")
+    ap.add_argument("--natural", type=int, default=0, help="check ui/data and show three examples (the number seeds the choice)")
     ap.add_argument("--out", default="/dev/shm/ui_records.txt")
     a = ap.parse_args()
     if a.show is not None:
         req, recs = example(a.show, 0.0, a.console)
         print(req + "\n\n" + listing(recs))
+    if a.natural:
+        tr, he = load_natural()
+        n = [len(check(r).records) for d in tr + he for r in [natural(d, x["fields"]) for x in d["asks"]] + [natural(d, [x["name"] for x in d["fields"]])]]
+        print(f"{len(tr)} tools for training, {len(he)} held out; {sum(len(d['asks']) + len(d['vague']) for d in tr)} training requests; "
+              f"records per tool min {min(n)} mean {sum(n) / len(n):.1f} max {max(n)}")
+        rng = random.Random(a.natural)
+        for _ in range(3):
+            req, recs = natural_example(rng)
+            print("\n" + req + "\n" + listing(recs), end="")
     if a.check:
         n = [len(check(example(s)[1]).records) for s in range(a.check)]
         print(f"{a.check} examples valid; records min {min(n)} mean {sum(n) / len(n):.1f} max {max(n)}")
