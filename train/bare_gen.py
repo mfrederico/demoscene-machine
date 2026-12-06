@@ -368,7 +368,10 @@ def script(seed, state=None):
     if state != bl.RUNNING:          # the font; a machine that is already running has it
         out += ["DATA 20"] + [f"{4 * i:x}: .word {w:#010x}" for i, w in enumerate(font())]
     text, words = message(rng)
-    out += [f"; SAY {text}", "DATA 22"] + [f"{4 * i:x}: .word {w:#010x}" for i, w in enumerate(words)]
+    # each line spells the four characters it encodes, so the bytes follow from what is on the line
+    spell = lambda c: " ".join("_" if ch == " " else ch for ch in c)       # letter by letter: no counting into words
+    out += [f"; SAY {text}", "DATA 22"] + [f"{4 * i:x}: {spell(text.ljust(MSG_LEN)[4 * i:4 * i + 4])} .word {w:#010x}"
+                                           for i, w in enumerate(words)]
     beat = 0
     for k in range(1, rng.randint(3, 5) + 1):
         out += [f"WAIT {beat}", f"CODE {k}"] + effect(rng) + [f"RUN {k}"]

@@ -80,6 +80,7 @@ def assemble(script):
         if not s or s.startswith(";"):
             continue
         s = re.sub(r"^[0-9a-f]+:\s*", "", s)       # bare-machine listings carry the instruction's byte offset
+        s = re.sub(r"^(?:[A-Z_] ){4}(?=\.word)", "", s)   # message lines spell their four characters first
         if s.startswith(".word"):
             s = "word " + s[5:]                    # so the regex below sees a command word
         m = LINE_RE.match(s)

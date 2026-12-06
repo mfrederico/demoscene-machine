@@ -234,11 +234,11 @@ def losses(base, hs, wl, lab, tgt, device, chunk=96):
 
 
 @torch.no_grad()
-def generate(model, emb, heads, hook, data, req, device, max_pos=500, fault=None, read=True, trace=None, decoder=None):
+def generate(model, emb, heads, hook, data, req, device, max_pos=500, fault=None, read=True, trace=None, decoder=None, page=None):
     """Free-running. The CPU (ui.Page) receives every record the head fires and answers it.
     fault=k: the first time record k arrives, damage it on the way (a test of the reply path).
     read=False: the model is not told the replies.  -> page, positions used, ended properly"""
-    pg, dense = ui.Page(), data.mode == "dense"
+    pg, dense = page or ui.Page(), data.mode == "dense"
     st = dict(prev=feat(ui.OK, 0), ended=False, open=False, fired=False, hit=False, bad=0, stop=False)
 
     def step(lg):
@@ -308,6 +308,8 @@ def main():
     ap.add_argument("--eval-only", action="store_true")
     ap.add_argument("--ask", default=None, help="a request of your own; the page is written to ui/out/ask.html")
     ap.add_argument("--trace", action="store_true")
+    ap.add_argument("--stream", default=None, help="with --ask: write accepted records here as they arrive (see gui/)")
+    ap.add_argument("--pace", type=float, default=0.05, help="pause after each record or word, so the window can be watched filling")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
     device = "cuda"
@@ -371,7 +373,23 @@ def main():
     if args.ask:
         model.eval()
         tr = [] if args.trace else None
-        pg, used, ended = generate(model, emb, heads, hook, data, args.ask if not args.ask.isdigit() else gen.page(int(args.ask))[0], device, trace=tr)
+        req = args.ask if not args.ask.isdigit() else gen.page(int(args.ask))[0]
+        live = None
+        if args.stream:                                    # for the native viewer (gui/): every accepted record, as it lands
+            class Live(ui.Page):
+                def flush(self):
+                    pathlib.Path(args.stream).write_text("".join(f"{n}\t{p}\t{v}\t{t}\n" for n, p, v, t in self.tree()))
+                    time.sleep(args.pace)
+
+                def add(self, *a):
+                    r = super().add(*a); self.flush(); return r
+
+                def say(self, piece):
+                    super().say(piece); self.flush()
+            live = Live()
+            pathlib.Path(args.stream).write_text("")
+            print(req)
+        pg, used, ended = generate(model, emb, heads, hook, data, req, device, trace=tr, page=live)
         for t in tr or []:
             print("  fired", t)
         (out_dir / "ask.html").write_text(pg.html())

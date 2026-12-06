@@ -17,3 +17,4 @@ bench/mailbox_bench
 ui/ckpt_*/
 ui/out/
 *.pt
+gui/target/
