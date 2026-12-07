@@ -77,7 +77,7 @@ def main():
     ap.add_argument("--model", default="Qwen/Qwen3.5-0.8B")
     ap.add_argument("--ckpt", default=str(ROOT / "ui/ckpt_chat2"))
     ap.add_argument("--model-ckpt", default=str(ROOT / "ui/ckpt_model2"), help="the data-model specialist, for /model")
-    ap.add_argument("--ctl-ckpt", default=str(ROOT / "ui/ckpt_ctl5"), help="the controller specialist, for /wire")
+    ap.add_argument("--ctl-ckpt", default=str(ROOT / "ui/ckpt_ctl6"), help="the controller specialist, for /wire")
     ap.add_argument("--pace", type=float, default=0.02)
     ap.add_argument("--no-view", action="store_true")
     ap.add_argument("--say", action="append", default=[], help="a line to run as if typed (repeatable); then exit")
