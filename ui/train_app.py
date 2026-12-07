@@ -149,11 +149,12 @@ class Data:
     def wiring(self, rng, p_bug):
         """The controller's sequence: the request, the page replayed, then one position per wire."""
         import ctl_gen
-        req, page, wires = ctl_gen.example(rng)
+        req, page, wires, others = ctl_gen.example(rng)
         bugs = set(rng.sample(range(len(wires)), min(len(wires), rng.choice([1, 1, 2])))) if rng.random() < p_bug else set()
         ids, tgt, mid, inp = self.prompt(req), {}, [], []
-        prev = self.replay(ids, page, mid, inp)
-        state, start = cl.Wires(page), len(ids)
+        state = cl.Wires(page, others)
+        prev = self.replay(ids, state.shown(), mid, inp)
+        start = len(ids)
 
         def emit(rec, reply, learn):
             nonlocal prev
@@ -245,12 +246,12 @@ def losses(base, hs, wl, lab, tgt, device):
 
 
 @torch.no_grad()
-def generate(model, emb, heads, hook, data, req, device, max_pos=600, fault=None, app=None, trace=None, page=None):
+def generate(model, emb, heads, hook, data, req, device, max_pos=600, fault=None, app=None, trace=None, page=None, others=()):
     """Free-running. The CPU (al.App) receives every record the head fires and answers it.
     fault=k: the first time record k arrives, damage it on the way.  -> app, positions used, ended properly
-    page: records that are already there. They are replayed first, and what the model then fires are
-    wires into that page (ui/ctllib.py), not new records."""
-    app = app or (cl.Wires(page) if page else al.App())
+    page: records that are already there. They are replayed first (then the names of the app's other
+    pages), and what the model then fires are wires into that page (ui/ctllib.py), not new records."""
+    app = app or (cl.Wires(page, others) if page else al.App())
     st = dict(prev=feat(al.OK, 0), ended=False, open=False, hit=False, bad=0, stop=False, rec=False)
 
     def step(lg):
@@ -274,7 +275,7 @@ def generate(model, emb, heads, hook, data, req, device, max_pos=600, fault=None
 
     ids, mid, inp = data.prompt(req), [], []
     if page:
-        st["prev"] = data.replay(ids, page, mid, inp)
+        st["prev"] = data.replay(ids, app.shown(), mid, inp)
     e = emb(torch.tensor([ids], device=device))
     if inp:
         e = e.clone()
@@ -365,17 +366,18 @@ def main():
             # right and nothing else wired; the per-behaviour counts say which wires go wrong.
             import ctl_gen
             rng, r, by = random.Random(13), dict(exact=0, fixed=0), {}
-            what = lambda page, w: w[0] if w[0] != "button" else "button:" + ("delete" if page[w[3]][0] == "table" else "set" if page[w[3]][0] == "option" else "flip")
+            what = lambda page, w: (w[0] + ":open" if w[3] >= len(page) else w[0] if w[0] != "button" else
+                                    "button:" + ("delete" if page[w[3]][0] == "table" else "set" if page[w[3]][0] == "option" else "flip"))
             for i in range(n):
-                req, page, wires = ctl_gen.example(rng, held=True)
-                app, _, ended = generate(model, emb, heads, hook, data, req, device, page=page)
+                req, page, wires, others = ctl_gen.example(rng, held=True)
+                app, _, ended = generate(model, emb, heads, hook, data, req, device, page=page, others=others)
                 got = app.fired()
                 r["exact"] += ended and got == wires
                 for w in wires:
                     c = by.setdefault(what(page, w), [0, 0])
                     c[0] += w in got
                     c[1] += 1
-                app2, _, e2 = generate(model, emb, heads, hook, data, req, device, page=page, fault=i % len(wires))
+                app2, _, e2 = generate(model, emb, heads, hook, data, req, device, page=page, others=others, fault=i % len(wires))
                 r["fixed"] += e2 and app2.fired() == wires
             m = dict(exact=r["exact"] / n, fault_fixed=r["fixed"] / n, **{"wire_" + k: v[0] / v[1] for k, v in by.items()})
             print(f"[eval {tag}] wiring pages over unseen kinds of table: every wire right {r['exact']}/{n}; one wire damaged in transit: still right {r['fixed']}/{n}\n"

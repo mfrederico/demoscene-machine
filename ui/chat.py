@@ -31,7 +31,8 @@ A page that keeps its own rows is called what you called it: "I need to track vi
 
 Three models take turns, all the same small model with a different adapter: /model decides the
 tables, a page request draws a page over them, and /wire gives a page that is already drawn its
-behaviour (pick a row, show it, search, filter, flip, set, delete: ui/ctllib.py). The page as drawn
+behaviour (pick a row, show it, search, filter, flip, set, delete, open another page about the
+picked row, open a page after saving: ui/ctllib.py). The page as drawn
 is kept in `stock.view`, what was asked of it in `stock.wiring`, and the wires in `stock.wires`;
 when the page is drawn again the wiring is done again.
 
@@ -159,7 +160,7 @@ def main():
 
     spec = {}
 
-    def specialist(name, ck, text, page=None):
+    def specialist(name, ck, text, page=None, others=()):
         """Run one request through a specialist: the same model with another adapter and other heads."""
         ck = pathlib.Path(ck)
         if not (ck / "lora").exists():
@@ -172,7 +173,7 @@ def main():
         model.set_adapter(name)
         hook.heads = spec[name]
         try:
-            return ta.generate(model, emb, spec[name], hook, data, text, "cuda", page=page)
+            return ta.generate(model, emb, spec[name], hook, data, text, "cuda", page=page, others=others)
         finally:
             model.set_adapter("default")
             hook.heads = heads
@@ -189,7 +190,7 @@ def main():
         if not view.exists():
             view.write_text(out.read_text())                   # the page as drawn, before anything was wired
         page = [tuple((l.split("\t") + [""])[:5]) for l in view.read_text().splitlines()]
-        got = specialist("controller", a.ctl_ckpt, ask.read_text().strip(), page)
+        got = specialist("controller", a.ctl_ckpt, ask.read_text().strip(), page, [p for p in pages() if p != name])
         if not got:
             return
         app, used, ended = got

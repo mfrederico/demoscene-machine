@@ -17,23 +17,35 @@ description of what should happen, and fires one wire per component that does so
                 button               a yes/no field (flips it on the picked row), an option of a
                                      wired select (sets that choice), or a table (deletes the row)
 
+Two wires reach another page of the app. The app's other pages are shown to the controller after
+the page's own records, one entry each, and a wire may refer to one of them:
+
+                list                 another page: picking a row opens that page, with the row
+                                     still picked there, so the page can show it and act on it
+                form                 another page: it opens once the form's row is stored
+
 A wire adds no record. The CPU writes it into the component it names, so what comes out is an
 ordinary page that the viewer and the exporters already run. Each wire is checked as it arrives,
 with the same replies as a record: wiring a button to a text field is refused with the reason.
 """
 import applib as al
 
-WIRED = ("rows", "heading", "text", "input", "select", "checkbox", "button")
+WIRED = ("rows", "heading", "text", "input", "select", "checkbox", "button", "form")
 SEARCH = 4                                                  # the input variant that searches
 
 
 class Wires:
     """A page and the wires accepted so far. Stands where al.App stands while the model runs."""
 
-    def __init__(self, tree):
+    def __init__(self, tree, others=()):
         self.page = [(al.KIND[n], int(p), int(v), int(r)) for n, p, v, r, _ in tree]
         self.text = [t for *_, t in tree]
+        self.others = list(others)[:al.N_REF - 1 - len(self.page)]     # the app's other pages, as far as a wire can reach
         self.wires, self.rejected = [], 0
+
+    def shown(self):
+        """What the controller is shown: the page, then one entry for each other page of the app."""
+        return self.tree() + [("link", 0, 0, 0, name) for name in self.others]
 
     def check(self, kind, parent, variant, ref):
         """-> (reply, the component as it would be after this wire)"""
@@ -55,12 +67,19 @@ class Wires:
             new = (kind, p, SEARCH if name == "input" else v, ref)
         if not ref:
             return al.BAD_REF, None
+        if ref >= len(self.page):                           # another page of the app
+            ok = ref < len(self.page) + len(self.others) and name in ("rows", "form") and self.page[parent][3]
+            return (al.OK, (kind, p, variant if name == "rows" else v, self.page[parent][3])) if ok else (al.BAD_REF, None)
+        if name == "form":
+            return al.BAD_REF, None
         return al.validate(self.page[:parent], *new), new
 
     def add(self, kind, parent, variant, ref):
         reply, new = self.check(kind, parent, variant, ref)
         if reply == al.OK:
             self.page[parent] = new
+            if al.NAMES[kind] in ("rows", "form"):          # the words of a list or a form are the page it opens
+                self.text[parent] = self.others[ref - len(self.page)] if ref >= len(self.page) else ""
             self.wires.append((kind, parent, variant, ref))
         else:
             self.rejected += 1
@@ -86,6 +105,10 @@ def told(tree, wires):
     """Each wire in words, for the shell."""
     out = []
     for name, p, v, r in wires:
+        if r >= len(tree):
+            out.append(f"picking a row of the list opens the page {tree[p][4]}" + (", first three fields shown" if v == 3 else "") if name == "rows"
+                       else f"the form opens the page {tree[p][4]} once its row is stored")
+            continue
         what, to = tree[p][4] or name, tree[r]
         if name == "rows":
             out.append(f"the list of {to[4]}: " + ["", "a delete button on every row", "rows can be picked", "rows can be picked, first three fields shown"][v])

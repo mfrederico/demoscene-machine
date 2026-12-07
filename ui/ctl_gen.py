@@ -12,6 +12,10 @@ The rules a request is read by:
     a heading or line of text labelled with a field's name shows that field of the picked row
     anything that acts on "the picked one" means the list lets a row be picked, said or not
     what is not asked for stays unwired; "make it all work" wires everything whose label says what it is for
+    another page of the app is named by its name: "clicking an order opens the details page"
+
+Some pages have no list at all: they are the page a list on another page opens, and only show and
+act on the row that was picked there.
 
     python ui/ctl_gen.py 4        # print four examples
 """
@@ -33,6 +37,13 @@ EMPTY = ["Pick a {o} to see it here.", "Nothing selected yet.", "Choose a {o} on
 TOGGLE = ["Mark {f}", "Toggle {f}", "{F} / not {f}", "{F}", "Flip {f}"]
 SET = ["{O}", "Mark as {o}", "Move to {o}", "Set {o}", "{O}"]
 DELETE = ["Delete", "Remove", "Delete {o}", "Remove {o}"]
+PAGES = ["main", "home", "list", "details", "detail", "edit", "view", "orders", "customers", "settings", "help", "reports", "compose", "new", "inbox",
+         "overview", "page2", "search", "archive", "dashboard"]
+OPEN = ["clicking a {o} opens the {P} page", "picking a row goes to {P}", "open {P} for the {o} I click", "when I pick a {o} take me to the {P} page",
+        "selecting a {o} opens {P}", "a click on a row opens the {P} page about that {o}"]
+THEN = ["after saving go to {P}", "once a {o} is added open the {P} page", "saving takes me to {P}", "when the form is saved show the {P} page",
+        "go back to {P} after adding a {o}"]
+ABOUT = ["this page shows the picked {o}", "this page is about the {o} that was picked", "show the {o} picked on the other page", "everything here is about the selected {o}"]
 OTHER = ["Back", "main", "compose", "help", "Print", "Export", "Refresh", "settings", "Close"]
 
 LEAD = ["", "", "", "", "Wire this page up. ", "Here is what it should do. ", "Make it work like this: ", "Now the behaviour. "]
@@ -85,13 +96,16 @@ def form(b, at, t, one, fields, fid):
         ty = gen.TYPES[x["type"]]
         gen.control(b, f, (x["name"], ty, x["options"]) if ty == gen.C else (x["name"], ty), fid[x["name"]])
     b.add("save", b.add("row", f, 2), 0, f"Add {one}", f)
+    return f
 
 
 def example(rng, held=False):
-    """-> (request, the page with nothing wired, wires [(kind name, component, variant, ref)])"""
+    """-> (request, the page with nothing wired, wires [(kind name, component, variant, ref)], the app's other pages)"""
     while True:
         name, one, fields = table(rng, held)
-        low, vague = name.lower(), rng.random() < 0.12
+        low, vague, solo = name.lower(), rng.random() < 0.12, rng.random() < 0.15       # solo: no list, a page about a row picked elsewhere
+        others = rng.sample(PAGES + [one.replace(" ", "-"), low.replace(" ", "-")], rng.randint(1, 4)) if rng.random() < 0.6 else []
+        fm = None
         b = gen.Build()
         t = b.add("table", 0, 0, name)
         fid = {x["name"]: b.add("field", t, gen.TYPES[x["type"]], x["name"]) for x in fields}
@@ -100,7 +114,7 @@ def example(rng, held=False):
             b.add("text", 0, 2, rng.choice(INTRO))
         with_form = rng.choice(["no", "no", "no", "before", "after"])
         if with_form == "before":
-            form(b, 0, t, one, fields, fid)
+            fm = form(b, 0, t, one, fields, fid)
         layout = rng.choice(["split", "split", "stack", "flat"])
         left = right = 0
         if layout == "split":
@@ -109,23 +123,33 @@ def example(rng, held=False):
         elif layout == "stack":
             left = b.add("card", 0, 0)
         can = []                                             # what could be wired: (what, component, ...)
-        box = left if rng.random() < 0.6 else b.add("row", left, 0)
-        if rng.random() < 0.6:
-            label = rng.choice(SEARCH).format(t=low)
-            can.append(("find", b.add("input", box, rng.choice([0, 4, 4]), label), label))
-        selects = {}
-        for x in [x for x in fields if x["type"] == "choice"][:2]:
-            if rng.random() < 0.7:
+        make = [("find",)] * (rng.random() < 0.6)            # the controls above the list, in any order
+        make += [("filter", x) for x in [x for x in fields if x["type"] == "choice"][:2] if rng.random() < 0.7]
+        make += [("tick", x) for x in [x for x in fields if x["type"] == "yes/no"][:2] if rng.random() < 0.6]
+        rng.shuffle(make)
+        rows, selects, first = None, {}, rng.random() < 0.2
+        if solo:
+            make = []
+        elif first:                                          # the list above its controls
+            rows = b.add("rows", left, rng.choice([0, 0, 0, 1]), "", t)
+        box = left if solo or rng.random() < 0.6 else b.add("row", left, 0)
+        for m in make:
+            if m[0] == "find":
+                label = rng.choice(SEARCH).format(t=low)
+                can.append(("find", b.add("input", box, rng.choice([0, 4, 4]), label), label))
+            elif m[0] == "filter":
+                x = m[1]
                 label = x["name"] if vague or rng.random() < 0.75 else rng.choice(["Show", "Filter", "Which"])
                 s = b.add("select", box, 0, label)
                 selects[x["name"]] = (s, {o: b.add("option", s, 0, o) for o in x["options"]})
                 can.append(("filter", s, x, label))
-        for x in [x for x in fields if x["type"] == "yes/no"][:2]:
-            if rng.random() < 0.6:
+            else:
+                x = m[1]
                 label = rng.choice(ONLY).format(F=x["name"], f=x["name"].lower())
                 can.append(("tick", b.add("checkbox", box, 0, label), x, label))
-        rows = b.add("rows", left, rng.choice([0, 0, 0, 1]), "", t)
-        if rng.random() < 0.75:                              # the detail pane
+        if not solo and not first:
+            rows = b.add("rows", left, rng.choice([0, 0, 0, 1]), "", t)
+        if solo or rng.random() < 0.75:                      # the detail pane
             if layout == "stack":
                 right = b.add("card", 0, 0)
             for n, x in enumerate(rng.sample(fields, rng.randint(1, min(4, len(fields))))):
@@ -156,7 +180,9 @@ def example(rng, held=False):
                 if a[0] != "other":
                     can.append((a[0], i) + a[1:])
         if with_form == "after":
-            form(b, 0, t, one, fields, fid)
+            fm = form(b, 0, t, one, fields, fid)
+        if solo and not can:
+            continue
         if len(b.recs) > 60 or len({x[2] if x[0] in ("find", "kill") else x[3] for x in can}) < len(can):
             continue                                         # too long, or two components with the same label
 
@@ -171,21 +197,34 @@ def example(rng, held=False):
                     s = next(y for y in can if y[0] == "filter" and y[2] is x[2])
                     if s not in asked:
                         asked.append(s)
+            opens = rng.choice(others) if others and rows and rng.random() < 0.35 else None
+            if opens:                                        # the row is shown on the page it opens, not on this one
+                asked = [x for x in asked if x[0] not in need]
+            then = rng.choice(others) if others and fm and rng.random() < 0.5 else None
             picks = any(x[0] in need for x in asked)
-            if not picks and b.recs[rows][2] == 0 and rng.random() < 0.15:
+            if solo:
+                mode = 0
+            elif not picks and not opens and b.recs[rows][2] == 0 and rng.random() < 0.15:
                 mode = 1
-            elif picks or rng.random() < 0.7:
+            elif picks or opens or rng.random() < 0.7:
                 mode = 3 if rng.random() < 0.3 else 2
             else:
                 mode = 0
-            if not asked and not mode:
+            if not asked and not mode and not then:
                 continue
+        if vague:
+            opens = then = None
+            mode = 0 if solo else 2
         said, f_ = [], lambda bank, **k: rng.choice(bank).format(o=one, t=low, **k)
         if vague:
             said.append(rng.choice(ALL))
         else:
+            if then:
+                said.append(f_(THEN, P=then))
             if mode == 1:
                 said.append(f_(EACH))
+            elif opens:
+                said.append(f_(OPEN, P=opens))
             elif mode and (rng.random() < 0.6 or not any(x[0] in need for x in asked)):
                 said.append(f_(PICK))
             if mode == 3:
@@ -194,7 +233,7 @@ def example(rng, held=False):
             plain = all(x[3] == x[2]["name"] for x in shows)
             if len(shows) > 1 and plain and rng.random() < 0.5:
                 if len(shows) == sum(x[0] == "show" and x[3] == x[2]["name"] for x in can) and rng.random() < 0.6:
-                    said.append(f_(PANE))
+                    said.append(f_(ABOUT if solo else PANE))
                 else:
                     l = [x[2]["name"].lower() for x in shows]
                     said.append(f_(SOME, l=", ".join(l[:-1]) + " and " + l[-1]))
@@ -218,7 +257,10 @@ def example(rng, held=False):
                 elif x[0] == "kill":
                     said.append(f_(KILL, L=q(x[2])))
             rng.shuffle(said)
-        wires = [("rows", rows, mode, t)] if mode else []
+        n = len(b.recs)
+        wires = [("rows", rows, mode, n + others.index(opens) if opens else t)] if mode else []
+        if then:
+            wires.append(("form", fm, 0, n + others.index(then)))
         for x in asked:
             if x[0] == "show":
                 wires.append((x[4], x[1], 0, fid[x[2]["name"]]))
@@ -237,7 +279,7 @@ def example(rng, held=False):
         for s in said[1:]:
             j = rng.choice(JOIN)
             req += j + (s[:1].upper() + s[1:] if j in (". ", "\n") else s)
-        return req, b.recs, wires
+        return req, b.recs, wires, others
 
 
 def corrupt(rng, state, wire):
@@ -251,7 +293,7 @@ def corrupt(rng, state, wire):
         elif how == 1:                                       # a variant that means nothing here
             bad = (kind, p, rng.choice([0, 4, 5, 6, 7]) if name == "rows" else rng.randrange(1, al.N_VARIANT), r)
         elif how == 2:                                       # acts on the wrong thing
-            bad = (kind, p, v, rng.randrange(1, n))
+            bad = (kind, p, v, rng.randrange(1, n) if rng.random() < 0.7 else rng.randrange(n, al.N_REF))
         else:                                                # the wrong kind of component
             bad = (rng.choice([al.KIND[x] for x in cl.WIRED if x != name]), p, v, r)
         reply, _ = state.check(*bad)
@@ -260,9 +302,9 @@ def corrupt(rng, state, wire):
     return None, al.OK
 
 
-def check(page, wires):
+def check(page, wires, others=()):
     """Every wire is accepted, and the page that comes out is a valid page."""
-    state = cl.Wires(page)
+    state = cl.Wires(page, others)
     for n, p, v, r in wires:
         assert state.add(al.KIND[n], p, v, r) == al.OK, (n, p, v, r, gen.listing(page))
     gen.check(state.tree())
@@ -273,10 +315,10 @@ if __name__ == "__main__":
     rng = random.Random(int(sys.argv[1]) if len(sys.argv) > 1 else 0)
     n, w = [], []
     for s in range(3000):
-        req, page, wires = example(random.Random(s), held=s % 5 == 0)
-        check(page, wires)
+        req, page, wires, others = example(random.Random(s), held=s % 5 == 0)
+        check(page, wires, others)
         n.append(len(page)); w.append(len(wires))
     print(f"3000 examples valid; page records min {min(n)} mean {sum(n) / len(n):.1f} max {max(n)}; wires min {min(w)} mean {sum(w) / len(w):.1f} max {max(w)}")
     for _ in range(4):
-        req, page, wires = example(rng)
-        print("\n" + req + "\n" + gen.listing(page) + "wires: " + "  ".join(f"{a} {b} {c} {d}" for a, b, c, d in wires))
+        req, page, wires, others = example(rng)
+        print("\n" + req + "\n" + gen.listing(page) + (f"other pages, from {len(page)}: {', '.join(others)}\n" if others else "") + "wires: " + "  ".join(f"{a} {b} {c} {d}" for a, b, c, d in wires))

@@ -388,7 +388,7 @@ class Page:
         return f"{pad}<!-- {k} -->\n"
 
     def rows(self, i, pad):
-        _, _, v, r, _ = self.recs[i]
+        _, _, v, r, words = self.recs[i]
         th, tb = self.th, self.table_of(r)
         if tb is None:
             return f"{pad}<!-- not exported: a list read from an address -->\n"
@@ -396,7 +396,9 @@ class Page:
         fields = [self.fld(c) for c in self.kids(r) if self.recs[c][0] == "field"][:3 if v == 3 else None]
         pick, out = v >= 2, f'{pad}<table class="{th["table"]}">\n{pad}  <thead><tr>' + "".join(f"<th>{esc(f[0])}</th>" for f in fields) + ("<th></th>" if v == 1 else "") + "</tr></thead>\n"
         out += f"{pad}  <tbody>\n{pad}  {{{{range .{tb.many}}}}}\n"
-        out += f'{pad}    <tr{f""" class="{{{{if picked $.{tb.one}Picked .ID}}}}{th["row_on"]}{{{{end}}}}" style="cursor: pointer" onclick="location.href=&#39;?{{{{pick $.Query "{tb.key}" .ID}}}}&#39;" """ if pick else ""}>\n'
+        # a list whose words name a page opens that page about the picked row; otherwise the row is picked here
+        to = f'/{self.target(words)}?pick_{tb.key}={{{{.ID}}}}' if self.target(words) else f'?{{{{pick $.Query "{tb.key}" .ID}}}}'
+        out += f'{pad}    <tr{f""" class="{{{{if picked $.{tb.one}Picked .ID}}}}{th["row_on"]}{{{{end}}}}" style="cursor: pointer" onclick="location.href=&#39;{to}&#39;" """ if pick else ""}>\n'
         for f in fields:
             if f[1] == 3:                                                # a yes/no is a live tick box
                 cell = (f'<form method="post" action="/{tb.key}/{{{{.ID}}}}/toggle/{f[3]}" onclick="event.stopPropagation()">'
@@ -430,7 +432,7 @@ class Page:
         return f"{{{{.Stat{i}}}}}"
 
     def save(self, form):
-        tb = self.table_of(self.recs[form][3])
+        tb, then = self.table_of(self.recs[form][3]), self.target(self.recs[form][4])
         sets, typed = [], []
         for c in range(1, len(self.recs)):
             k, _, v, r, _ = self.recs[c]
@@ -459,7 +461,7 @@ func (a *App) {self.go}Save{form}(w http.ResponseWriter, r *http.Request) {{
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}}
-	a.back(w, r, "/{self.name}")
+	{f'http.Redirect(w, r, "/{then}", http.StatusSeeOther) // then opens that page' if then else f'a.back(w, r, "/{self.name}")'}
 }}
 """)
 

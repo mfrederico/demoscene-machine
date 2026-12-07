@@ -379,6 +379,13 @@ impl Page {
         self.pages.iter().find(|p| slug(p) == slug(words)).cloned()
     }
 
+    /// Open a page with the row picked in a list still picked, so the page can be about that row.
+    fn carry(&mut self, page: String, cx: &mut Context<Self>) {
+        let picked = self.selected.clone();
+        self.go(page, cx);
+        self.selected = picked;
+    }
+
     fn go(&mut self, page: String, cx: &mut Context<Self>) {
         self.current = page;
         self.recs.clear();                                    // the next tick loads the new page
@@ -816,6 +823,9 @@ impl Page {
             }
         }
         self.last = format!("saved to {}", self.recs[table].text);
+        if let Some(page) = self.target(&self.recs[form].text) {
+            return self.go(page, cx);                         // a form whose words name a page opens it once the row is stored
+        }
         cx.notify();
     }
 
@@ -995,9 +1005,14 @@ impl Page {
                         cx.subscribe(&state, |this, state, ev: &TableEvent, cx| {
                             if let TableEvent::SelectRow(ix) = ev {
                                 let g = state.read(cx).delegate();
+                                let (rec, table) = (g.rec, g.table.to_lowercase());
                                 if let Some(id) = g.rows.get(*ix).map(|r| r.0) {
-                                    this.selected.insert(g.table.to_lowercase(), id);
-                                    cx.notify();
+                                    this.selected.insert(table, id);
+                                    // a list whose words name a page opens that page about the picked row
+                                    match this.recs.get(rec).and_then(|r| this.target(&r.text)) {
+                                        Some(page) => this.carry(page, cx),
+                                        None => cx.notify(),
+                                    }
                                 }
                             }
                         }).detach();
