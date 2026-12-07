@@ -108,6 +108,8 @@ function asmLine(t) {                    // one line of assembly, coloured
 }
 function drawAsm(r) {
   $('req').textContent = r.request.split('\n')[0];
+  line.placeholder = 'a number: test demo N    +N: keep the machine    ref N: reference, no model    show N    play NAME';
+  document.querySelector('#s-rep h2').textContent = "Window 3 \u00b7 the assembler's reply to each line, and the machine's";
   $('rec').innerHTML = '<div class="row a head"><span class="n">#</span><span>op</span><span>rd</span><span>rs1</span><span>rs2</span><span>imm</span><span>lab</span></div>' +
     r.events.map(e => `<div class="row a ${e.ok ? '' : 'bad'}"><span class="n">${e.n + 1}</span><span>${esc(e.rec[0])}</span><span>${e.rec[1]}</span><span>${e.rec[2]}</span><span>${e.rec[3]}</span><span>${e.rec[4]}</span><span>${e.rec[5]}</span></div>`).join('');
   $('rep').innerHTML = '<div class="rep a head"><span class="n">#</span><span>the assembler, or the machine</span></div>' +
