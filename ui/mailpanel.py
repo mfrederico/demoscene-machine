@@ -3,6 +3,7 @@
 No model is involved. It shows that the records are enough for a list-and-detail screen:
 
     python ui/mailpanel.py apps/mail && gui/target/release/records-view apps/mail
+    python ui/mailpanel.py apps/mail2 --unwired     # the same page with nothing wired, for /wire in ui/chat.py
 
 The messages live in apps/mail/messages.csv (made here if missing).
 """
@@ -28,9 +29,30 @@ def messages(b):
     return t, f
 
 
-def inbox():
+def inbox(wired=True):
     b = gen.Build()
     t, f = messages(b)
+    if not wired:                                                       # only what is drawn: the controller does the rest
+        b.add("heading", 0, 0, "Mail")
+        g = b.add("grid", 0, 1)
+        left = b.add("card", g, 0)
+        folder = b.add("select", left, 0, "Folder")
+        for o in ("Inbox", "Sent", "Archive"):
+            b.add("option", folder, 0, o)
+        b.add("input", left, 4, "Search")
+        b.add("checkbox", left, 0, "Unread only")
+        b.add("rows", left, 0, "", t)
+        right = b.add("card", g, 0)
+        b.add("heading", right, 1, "Subject")
+        b.add("text", right, 1, "From")
+        b.add("text", right, 2, "Date")
+        b.add("divider", right, 0)
+        b.add("text", right, 0, "Body")
+        r = b.add("row", right, 0)
+        for v, label in ((1, "Read / unread"), (1, "Archive"), (2, "Delete")):
+            b.add("button", r, v, label)
+        b.add("button", 0, 0, "compose")
+        return b.recs
     b.add("heading", 0, 0, "Mail")
     g = b.add("grid", 0, 1)
     left = b.add("card", g, 0)
@@ -72,9 +94,10 @@ def compose():
 
 
 if __name__ == "__main__":
-    out = pathlib.Path(sys.argv[1] if len(sys.argv) > 1 else "apps/mail")
+    args = [x for x in sys.argv[1:] if not x.startswith("--")]
+    out = pathlib.Path(args[0] if args else "apps/mail")
     out.mkdir(parents=True, exist_ok=True)
-    for name, recs in (("main", inbox()), ("compose", compose())):
+    for name, recs in (("main", inbox("--unwired" not in sys.argv)), ("compose", compose())):
         (out / f"{name}.records").write_text(gen.check(recs).stream())
         print(f"{len(recs)} records -> {out}/{name}.records")
     if not (out / "messages.csv").exists():

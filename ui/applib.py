@@ -167,6 +167,10 @@ class App:
             self.rejected += 1
         return r
 
+    def at(self):
+        """The number the next record will get."""
+        return len(self.records)
+
     def say(self, piece):
         if self.text:
             self.text[-1] += piece

@@ -1,0 +1,282 @@
+"""Training material for the controller specialist: a page with nothing wired, and what it should do -> wires.
+
+The page is a list-and-detail screen as the page model or a person would lay it out: a table, a
+list of its rows, maybe a search box, dropdowns and tick boxes above the list, headings and lines
+of text waiting to show a picked row, and a row of buttons. Nothing does anything yet. The request
+says what should happen, in ordinary words and in any order, and the answer is one wire
+(ui/ctllib.py) per component that does something, in the order the components come on the page.
+
+The rules a request is read by:
+
+    a component is named by its label ("the Archive button") or by what it is ("the search box")
+    a heading or line of text labelled with a field's name shows that field of the picked row
+    anything that acts on "the picked one" means the list lets a row be picked, said or not
+    what is not asked for stays unwired; "make it all work" wires everything whose label says what it is for
+
+    python ui/ctl_gen.py 4        # print four examples
+"""
+import pathlib
+import random
+import sys
+
+sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
+import app_gen as gen  # noqa: E402
+import applib as al  # noqa: E402
+import ctllib as cl  # noqa: E402
+
+TITLE = ["{T}", "{T}", "All {t}", "{T} desk", "Your {t}", "{T} board"]
+INTRO = ["Pick one from the list to see it.", "Everything in one place.", "Use the filters to narrow the list.", "Changes are saved as you make them."]
+SEARCH = ["Search", "Search", "Find", "Search {t}", "Look up", "Filter"]
+ONLY = ["{F} only", "Only {f}", "{F}", "Just {f}"]
+GENERIC = ["Details", "Selected", "Nothing picked", "Info", "Summary"]
+EMPTY = ["Pick a {o} to see it here.", "Nothing selected yet.", "Choose a {o} on the left."]
+TOGGLE = ["Mark {f}", "Toggle {f}", "{F} / not {f}", "{F}", "Flip {f}"]
+SET = ["{O}", "Mark as {o}", "Move to {o}", "Set {o}", "{O}"]
+DELETE = ["Delete", "Remove", "Delete {o}", "Remove {o}"]
+OTHER = ["Back", "main", "compose", "help", "Print", "Export", "Refresh", "settings", "Close"]
+
+LEAD = ["", "", "", "", "Wire this page up. ", "Here is what it should do. ", "Make it work like this: ", "Now the behaviour. "]
+JOIN = [". ", ". ", "; ", "\n", ". Also ", ". And "]
+ALL = ["make it all work", "wire everything up", "make everything on this page work", "hook it all up", "everything should do what it says",
+       "make the whole page work"]
+PICK = ["clicking a {o} picks it", "let me click a row to select it", "selecting a {o} in the list shows it", "click a {o} to open it", "rows can be picked",
+        "I want to pick a {o} from the list", "the list is clickable"]
+SHORT = ["the list only needs the first three columns", "keep the list short: first three fields only", "show just three columns in the list",
+         "only the first three fields in the list"]
+EACH = ["put a delete button on every row", "each row gets its own delete button", "let me delete {t} straight from the list", "a delete button per row"]
+PANE = ["the detail pane shows the picked {o}", "fill in the details when a {o} is picked", "show the picked {o} beside the list", "the headings and text show the selected {o}",
+        "show whichever {o} I picked"]
+SOME = ["show the picked {o}'s {l}", "the detail shows {l} of the selected {o}", "when a {o} is picked show its {l}", "display the {l} of the picked {o}"]
+SHOW = ["show the {f} of the picked {o}", "the {F} {w} shows the picked {o}'s {f}", "the {w} labelled {F} shows the selected {o}'s {f}", "put the picked {o}'s {f} in the {F} {w}"]
+SHOW_G = ['the "{L}" {w} shows the {f} of the picked {o}', "the {L} {w} shows the selected {o}'s {f}", 'put the picked {o}\'s {f} in the "{L}" {w}']
+FIND = ["the search box searches {t}", "typing in {L} filters the list", "make {L} search the {t}", "search should work", "the {L} box searches the {t}",
+        "let me search {t} by typing"]
+FILTER = ["the {L} dropdown filters by {f}", "choosing a {f} narrows the list", "filter the list by {f}", "the {L} dropdown picks which {f} to show",
+          "let me narrow the list to one {f}"]
+FILTER_G = ['the "{L}" dropdown filters by {f}', "the {L} dropdown narrows the list by {f}", 'use the "{L}" dropdown to pick which {f} to show']
+TICK = ["ticking {L} shows only the {f} ones", "the {L} box filters the list to {f} {t}", "the {L} tick box hides the rest", "when {L} is ticked only show {f} {t}"]
+FLIP = ["the {L} button flips {f} on the picked {o}", "{L} toggles {f}", "pressing {L} marks the selected {o} {f} or not", "the {L} button switches {f} on and off for the picked {o}"]
+PUT = ["{L} sets the {f} to {O}", "the {L} button moves the picked {o} to {O}", "{L} marks it {O}", "pressing {L} changes the {f} of the picked {o} to {O}"]
+KILL = ["{L} deletes the picked {o}", "the {L} button removes the selected {o}", "{L} should delete it", "pressing {L} gets rid of the picked {o}"]
+WORD = {"heading": ["heading", "title", "heading"], "text": ["text", "line", "text"]}
+
+
+def table(rng, held):
+    """A table to build the page over: a writer's own fields, or any fields at all."""
+    gen.NATURAL = gen.NATURAL or gen.load_natural()
+    ds = gen.NATURAL[int(held)]
+    d = rng.choice(ds)
+    if rng.random() < 0.45:
+        got = {}
+        for x in rng.sample([x for e in ds for x in e["fields"]], 12):
+            got.setdefault(x["name"].lower(), x)
+        fields = list(got.values())[:rng.randint(3, 6)]
+    else:
+        fields = rng.sample(d["fields"], rng.randint(min(3, len(d["fields"])), min(6, len(d["fields"]))))
+    return d["table"], d["one"], fields
+
+
+def form(b, at, t, one, fields, fid):
+    """An entry form: its controls belong to it and are not the controller's to wire."""
+    c = b.add("card", at, 0)
+    b.add("heading", c, 1, f"Add {one}")
+    f = b.add("form", c, 0, "", t)
+    for x in fields:
+        ty = gen.TYPES[x["type"]]
+        gen.control(b, f, (x["name"], ty, x["options"]) if ty == gen.C else (x["name"], ty), fid[x["name"]])
+    b.add("save", b.add("row", f, 2), 0, f"Add {one}", f)
+
+
+def example(rng, held=False):
+    """-> (request, the page with nothing wired, wires [(kind name, component, variant, ref)])"""
+    while True:
+        name, one, fields = table(rng, held)
+        low, vague = name.lower(), rng.random() < 0.12
+        b = gen.Build()
+        t = b.add("table", 0, 0, name)
+        fid = {x["name"]: b.add("field", t, gen.TYPES[x["type"]], x["name"]) for x in fields}
+        b.add("heading", 0, 0, rng.choice(TITLE).format(T=name, t=low))
+        if rng.random() < 0.25:
+            b.add("text", 0, 2, rng.choice(INTRO))
+        with_form = rng.choice(["no", "no", "no", "before", "after"])
+        if with_form == "before":
+            form(b, 0, t, one, fields, fid)
+        layout = rng.choice(["split", "split", "stack", "flat"])
+        left = right = 0
+        if layout == "split":
+            g = b.add("grid", 0, 1)
+            left, right = b.add("card", g, 0), b.add("card", g, 0)
+        elif layout == "stack":
+            left = b.add("card", 0, 0)
+        can = []                                             # what could be wired: (what, component, ...)
+        box = left if rng.random() < 0.6 else b.add("row", left, 0)
+        if rng.random() < 0.6:
+            label = rng.choice(SEARCH).format(t=low)
+            can.append(("find", b.add("input", box, rng.choice([0, 4, 4]), label), label))
+        selects = {}
+        for x in [x for x in fields if x["type"] == "choice"][:2]:
+            if rng.random() < 0.7:
+                label = x["name"] if vague or rng.random() < 0.75 else rng.choice(["Show", "Filter", "Which"])
+                s = b.add("select", box, 0, label)
+                selects[x["name"]] = (s, {o: b.add("option", s, 0, o) for o in x["options"]})
+                can.append(("filter", s, x, label))
+        for x in [x for x in fields if x["type"] == "yes/no"][:2]:
+            if rng.random() < 0.6:
+                label = rng.choice(ONLY).format(F=x["name"], f=x["name"].lower())
+                can.append(("tick", b.add("checkbox", box, 0, label), x, label))
+        rows = b.add("rows", left, rng.choice([0, 0, 0, 1]), "", t)
+        if rng.random() < 0.75:                              # the detail pane
+            if layout == "stack":
+                right = b.add("card", 0, 0)
+            for n, x in enumerate(rng.sample(fields, rng.randint(1, min(4, len(fields))))):
+                kind = "heading" if n == 0 and rng.random() < 0.7 else "text"
+                label = x["name"] if vague or rng.random() < 0.85 else rng.choice(GENERIC)
+                can.append(("show", b.add(kind, right, rng.choice([1, 2]) if kind == "heading" else rng.choice([0, 0, 1, 2]), label), x, label, kind))
+            if rng.random() < 0.3:
+                b.add("text", right, 2, rng.choice(EMPTY).format(o=one))
+            if rng.random() < 0.3:
+                b.add("divider", right, 0)
+        if rng.random() < 0.75:                              # the buttons
+            r, todo = b.add("row", right, 0), []
+            for x in [x for x in fields if x["type"] == "yes/no"][:2]:
+                if rng.random() < 0.6:
+                    todo.append(("flip", x, rng.choice(TOGGLE[:3] if vague else TOGGLE).format(F=x["name"], f=x["name"].lower())))
+            if selects and rng.random() < 0.65:
+                f = rng.choice(list(selects))
+                x = next(x for x in fields if x["name"] == f)
+                for o in rng.sample(x["options"], rng.choice([1, 1, 2])):
+                    todo.append(("put", x, rng.choice(SET).format(O=o, o=o.lower()), o))
+            if rng.random() < 0.5:
+                todo.append(("kill", rng.choice(DELETE).format(o=one)))
+            for _ in range(rng.choice([0, 0, 1, 1, 2])):
+                todo.append(("other", rng.choice(OTHER)))
+            rng.shuffle(todo)
+            for a in todo:
+                i = b.add("button", r, rng.randrange(4), a[2] if a[0] in ("flip", "put") else a[1])
+                if a[0] != "other":
+                    can.append((a[0], i) + a[1:])
+        if with_form == "after":
+            form(b, 0, t, one, fields, fid)
+        if len(b.recs) > 60 or len({x[2] if x[0] in ("find", "kill") else x[3] for x in can}) < len(can):
+            continue                                         # too long, or two components with the same label
+
+        # what is asked for
+        need = ("show", "flip", "put", "kill")               # these act on a picked row
+        if vague:
+            asked, mode = can, 2
+        else:
+            asked = [x for x in can if rng.random() < 0.75]
+            for x in list(asked):                            # a button that sets a choice needs that dropdown wired too
+                if x[0] == "put":
+                    s = next(y for y in can if y[0] == "filter" and y[2] is x[2])
+                    if s not in asked:
+                        asked.append(s)
+            picks = any(x[0] in need for x in asked)
+            if not picks and b.recs[rows][2] == 0 and rng.random() < 0.15:
+                mode = 1
+            elif picks or rng.random() < 0.7:
+                mode = 3 if rng.random() < 0.3 else 2
+            else:
+                mode = 0
+            if not asked and not mode:
+                continue
+        said, f_ = [], lambda bank, **k: rng.choice(bank).format(o=one, t=low, **k)
+        if vague:
+            said.append(rng.choice(ALL))
+        else:
+            if mode == 1:
+                said.append(f_(EACH))
+            elif mode and (rng.random() < 0.6 or not any(x[0] in need for x in asked)):
+                said.append(f_(PICK))
+            if mode == 3:
+                said.append(f_(SHORT))
+            shows = [x for x in asked if x[0] == "show"]
+            plain = all(x[3] == x[2]["name"] for x in shows)
+            if len(shows) > 1 and plain and rng.random() < 0.5:
+                if len(shows) == sum(x[0] == "show" and x[3] == x[2]["name"] for x in can) and rng.random() < 0.6:
+                    said.append(f_(PANE))
+                else:
+                    l = [x[2]["name"].lower() for x in shows]
+                    said.append(f_(SOME, l=", ".join(l[:-1]) + " and " + l[-1]))
+                shows = []
+            for x in shows:
+                w, fn = rng.choice(WORD[x[4]]), x[2]["name"]
+                said.append(f_(SHOW, F=fn, f=fn.lower(), w=w) if x[3] == fn else f_(SHOW_G, L=x[3], f=fn.lower(), w=w))
+            for x in asked:
+                q = lambda s: s if rng.random() < 0.6 else f'"{s}"'
+                if x[0] == "find":
+                    said.append(f_(FIND, L=q(x[2])))
+                elif x[0] == "filter":
+                    fn = x[2]["name"]
+                    said.append(f_(FILTER, L=q(x[3]), f=fn.lower()) if x[3] == fn else f_(FILTER_G, L=x[3], f=fn.lower()))
+                elif x[0] == "tick":
+                    said.append(f_(TICK, L=q(x[3]), f=x[2]["name"].lower()))
+                elif x[0] == "flip":
+                    said.append(f_(FLIP, L=q(x[3]), f=x[2]["name"].lower()))
+                elif x[0] == "put":
+                    said.append(f_(PUT, L=q(x[3]), f=x[2]["name"].lower(), O=x[4]))
+                elif x[0] == "kill":
+                    said.append(f_(KILL, L=q(x[2])))
+            rng.shuffle(said)
+        wires = [("rows", rows, mode, t)] if mode else []
+        for x in asked:
+            if x[0] == "show":
+                wires.append((x[4], x[1], 0, fid[x[2]["name"]]))
+            elif x[0] == "find":
+                wires.append(("input", x[1], 0, t))
+            elif x[0] in ("filter", "tick"):
+                wires.append(("select" if x[0] == "filter" else "checkbox", x[1], 0, fid[x[2]["name"]]))
+            elif x[0] == "flip":
+                wires.append(("button", x[1], 0, fid[x[2]["name"]]))
+            elif x[0] == "put":
+                wires.append(("button", x[1], 0, selects[x[2]["name"]][1][x[4]]))
+            elif x[0] == "kill":
+                wires.append(("button", x[1], 0, t))
+        wires.sort(key=lambda w: w[1])
+        req = rng.choice(LEAD) + said[0][:1].upper() + said[0][1:]
+        for s in said[1:]:
+            j = rng.choice(JOIN)
+            req += j + (s[:1].upper() + s[1:] if j in (". ", "\n") else s)
+        return req, b.recs, wires
+
+
+def corrupt(rng, state, wire):
+    """A wrong version of this wire that the CPU will refuse. -> (wire as numbers, reply)"""
+    name, p, v, r = wire
+    kind, n = al.KIND[name], len(state.page)
+    for _ in range(30):
+        how = rng.randrange(4)
+        if how == 0:                                         # the wrong component
+            bad = (kind, rng.randrange(1, al.N_PARENT), v, r)
+        elif how == 1:                                       # a variant that means nothing here
+            bad = (kind, p, rng.choice([0, 4, 5, 6, 7]) if name == "rows" else rng.randrange(1, al.N_VARIANT), r)
+        elif how == 2:                                       # acts on the wrong thing
+            bad = (kind, p, v, rng.randrange(1, n))
+        else:                                                # the wrong kind of component
+            bad = (rng.choice([al.KIND[x] for x in cl.WIRED if x != name]), p, v, r)
+        reply, _ = state.check(*bad)
+        if reply != al.OK:
+            return bad, reply
+    return None, al.OK
+
+
+def check(page, wires):
+    """Every wire is accepted, and the page that comes out is a valid page."""
+    state = cl.Wires(page)
+    for n, p, v, r in wires:
+        assert state.add(al.KIND[n], p, v, r) == al.OK, (n, p, v, r, gen.listing(page))
+    gen.check(state.tree())
+    return state
+
+
+if __name__ == "__main__":
+    rng = random.Random(int(sys.argv[1]) if len(sys.argv) > 1 else 0)
+    n, w = [], []
+    for s in range(3000):
+        req, page, wires = example(random.Random(s), held=s % 5 == 0)
+        check(page, wires)
+        n.append(len(page)); w.append(len(wires))
+    print(f"3000 examples valid; page records min {min(n)} mean {sum(n) / len(n):.1f} max {max(n)}; wires min {min(w)} mean {sum(w) / len(w):.1f} max {max(w)}")
+    for _ in range(4):
+        req, page, wires = example(rng)
+        print("\n" + req + "\n" + gen.listing(page) + "wires: " + "  ".join(f"{a} {b} {c} {d}" for a, b, c, d in wires))

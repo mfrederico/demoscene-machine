@@ -11,6 +11,8 @@ Then, at the prompt:
                                                      decide the app's tables first (the data-model specialist)
     /data parts.csv                                  use a CSV file or an SQLite database for the app's rows
     orders: a page that lists the parts              (a page over a table the app already has)
+    /wire orders: clicking an order picks it. The search box searches orders
+                                                     say what a page's parts do (the controller specialist)
     /sink                                            add the kitchen-sink pages (every component)
     /export out/myapp tailwind                       write the app as a Go web project (ui/export_web.py)
     /pages   /show stock   /drop stock   /quit
@@ -26,6 +28,12 @@ tells the model its columns, so the new page uses those and does not invent its 
 
 A page that keeps its own rows is called what you called it: "I need to track visitors: ..." keeps
 "Visitors" whatever the model wrote, and the name stays put when the page is rebuilt.
+
+Three models take turns, all the same small model with a different adapter: /model decides the
+tables, a page request draws a page over them, and /wire gives a page that is already drawn its
+behaviour (pick a row, show it, search, filter, flip, set, delete: ui/ctllib.py). The page as drawn
+is kept in `stock.view`, what was asked of it in `stock.wiring`, and the wires in `stock.wires`;
+when the page is drawn again the wiring is done again.
 
 What a refinement is today: the page's requests are joined and the page is built again from
 scratch. The model is not yet trained to edit records that are already there.
@@ -49,6 +57,7 @@ for d in ("port", "ui"):
 import applib as al  # noqa: E402
 import app_gen as gen  # noqa: E402
 import chat_gen  # noqa: E402
+import ctllib as cl  # noqa: E402
 import dsn  # noqa: E402
 import kitchen_sink  # noqa: E402
 import train_app as ta  # noqa: E402
@@ -63,6 +72,7 @@ def main():
     ap.add_argument("--model", default="Qwen/Qwen3.5-0.8B")
     ap.add_argument("--ckpt", default=str(ROOT / "ui/ckpt_chat2"))
     ap.add_argument("--model-ckpt", default=str(ROOT / "ui/ckpt_model2"), help="the data-model specialist, for /model")
+    ap.add_argument("--ctl-ckpt", default=str(ROOT / "ui/ckpt_ctl"), help="the controller specialist, for /wire")
     ap.add_argument("--pace", type=float, default=0.02)
     ap.add_argument("--no-view", action="store_true")
     ap.add_argument("--say", action="append", default=[], help="a line to run as if typed (repeatable); then exit")
@@ -91,6 +101,7 @@ def main():
 
     def build(name, request):
         out = app_dir / f"{name}.records"
+        (app_dir / f"{name}.view").unlink(missing_ok=True)     # the page is drawn again: what was wired is gone
 
         class Live(al.App):                                # the window fills in as the records arrive
             def flush(self):
@@ -148,22 +159,52 @@ def main():
 
     spec = {}
 
-    def schema(text):
-        """The data-model specialist: a description -> the app's tables (data.model)."""
-        ck = pathlib.Path(a.model_ckpt)
+    def specialist(name, ck, text, page=None):
+        """Run one request through a specialist: the same model with another adapter and other heads."""
+        ck = pathlib.Path(ck)
         if not (ck / "lora").exists():
-            return print(f"  no data-model specialist at {ck}")
-        if not spec:
-            model.load_adapter(str(ck / "lora"), adapter_name="schema")
-            spec["heads"] = ta.Heads(base.config.get_text_config().hidden_size).to("cuda")
-            spec["heads"].load_state_dict(torch.load(ck / "heads.pt", map_location="cuda"))
-        model.set_adapter("schema")
-        hook.heads = spec["heads"]
+            print(f"  no {name} specialist at {ck}")
+            return None
+        if name not in spec:
+            model.load_adapter(str(ck / "lora"), adapter_name=name)
+            spec[name] = ta.Heads(base.config.get_text_config().hidden_size).to("cuda")
+            spec[name].load_state_dict(torch.load(ck / "heads.pt", map_location="cuda"))
+        model.set_adapter(name)
+        hook.heads = spec[name]
         try:
-            app, used, ended = ta.generate(model, emb, spec["heads"], hook, data, text, "cuda")
+            return ta.generate(model, emb, spec[name], hook, data, text, "cuda", page=page)
         finally:
             model.set_adapter("default")
             hook.heads = heads
+
+    def wire(name, text=None):
+        """The controller specialist: a page that is drawn, and what it should do -> the page with its parts wired."""
+        out, view, ask = (app_dir / f"{name}.{x}" for x in ("records", "view", "wiring"))
+        if not out.exists():
+            return print(f"  no page called {name}")
+        if text:
+            ask.write_text(text + "\n")
+        elif not ask.exists():
+            return print("  /wire NAME: what its parts should do")
+        if not view.exists():
+            view.write_text(out.read_text())                   # the page as drawn, before anything was wired
+        page = [tuple((l.split("\t") + [""])[:5]) for l in view.read_text().splitlines()]
+        got = specialist("controller", a.ctl_ckpt, ask.read_text().strip(), page)
+        if not got:
+            return
+        app, used, ended = got
+        out.write_text(app.stream())
+        (app_dir / f"{name}.wires").write_text("".join("\t".join(map(str, w)) + "\n" for w in app.fired()))
+        print(f"  {name}: {len(app.wires)} wires" + (f", {app.rejected} refused and resent" if app.rejected else "") + ("" if ended else "  (did not finish)"))
+        for line in cl.told(app.tree(), app.fired()):
+            print("    " + line)
+
+    def schema(text):
+        """The data-model specialist: a description -> the app's tables (data.model)."""
+        got = specialist("data-model", a.model_ckpt, text)
+        if not got:
+            return
+        app, used, ended = got
         tree = app.tree()
         (app_dir / "data.model").write_text(app.stream())
         (app_dir / "data.model.request").write_text(text + "\n")
@@ -252,6 +293,15 @@ def main():
                 schema(text)
             else:
                 print("  " + (chat_gen.keeps(modelled()) if modelled() else "/model what the app keeps, in your own words"))
+        elif line.startswith("/wire"):
+            m = re.match(r"^/wire\s+([A-Za-z0-9][A-Za-z0-9_-]{0,30}):\s+(.*)$", line)
+            rest = line[len("/wire"):].strip()
+            if m:
+                wire(m.group(1).lower(), m.group(2))
+            elif rest and (app_dir / f"{rest.lower()}.wiring").exists():
+                print("  " + (app_dir / f"{rest.lower()}.wiring").read_text().strip())
+            else:
+                wire(current, rest or None)
         elif line.startswith("/data"):
             path = pathlib.Path(line.split(None, 1)[1]).expanduser().resolve() if len(line.split()) > 1 else None
             if path is None or not path.exists():
@@ -267,10 +317,10 @@ def main():
             f = app_dir / f"{(line.split() + [current])[1]}.records"
             print("".join(f"  {i}: {l}" for i, l in enumerate(f.read_text().replace(chr(9), " ").splitlines(True))) if f.exists() else "  no such page")
         elif line.startswith("/drop"):
-            for ext in ("records", "request", "table"):
+            for ext in ("records", "request", "table", "view", "wiring", "wires"):
                 (app_dir / f"{(line.split() + [''])[1]}.{ext}").unlink(missing_ok=True)
         elif line.startswith("/"):
-            print("  /pages  /show NAME  /drop NAME  /model WORDS  /data FILE  /sink  /export [DIR [bootstrap|tailwind]]  /quit")
+            print("  /pages  /show NAME  /drop NAME  /model WORDS  /wire [NAME:] WORDS  /data FILE  /sink  /export [DIR [bootstrap|tailwind]]  /quit")
         else:
             m = re.match(r"^([A-Za-z0-9][A-Za-z0-9 _-]{0,30}):\s+(.*)$", line)
             name, text = (m.group(1).strip().lower().replace(" ", "-"), m.group(2)) if m else (current, line)
@@ -278,7 +328,8 @@ def main():
             said = (req.read_text().splitlines() if req.exists() and not m else []) + [text]   # `name:` starts the page over; a bare line adds to it
             req.write_text("\n".join(said) + "\n")
             if m:
-                (app_dir / f"{name}.table").unlink(missing_ok=True)   # a fresh start may be about something else
+                for ext in ("table", "wiring", "wires"):           # a fresh start may be about something else
+                    (app_dir / f"{name}.{ext}").unlink(missing_ok=True)
             current = name
             words = slug(" ".join(said))
             known = [d for d in keeps(but=name) if slug(d["table"]) in words or slug(d["one"]) in words]
@@ -291,6 +342,8 @@ def main():
                 settle(name, said[0])
             elif len(known) == 1:                              # a page over a table the app has must use that table's name, or it would keep rows of its own
                 settle(name, said[0], known[0]["table"])
+            if (app_dir / f"{name}.wiring").exists():          # the page was drawn again: wire it again
+                wire(name)
 
 
 if __name__ == "__main__":

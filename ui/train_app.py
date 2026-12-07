@@ -26,6 +26,7 @@ for d in ("port", "ui"):
     sys.path.insert(0, str(ROOT / d))
 import applib as al  # noqa: E402
 import app_gen as gen  # noqa: E402
+import ctllib as cl  # noqa: E402
 from latent_port import _decoder_layers  # noqa: E402
 from train_ui import Hook  # noqa: E402
 
@@ -121,8 +122,8 @@ def corrupt(rng, recs, k):
 
 
 class Data:
-    def __init__(self, tok, p_natural=0.0, p_chat=0.0, p_schema=0.0):
-        self.tok, self.p_natural, self.p_chat, self.p_schema = tok, p_natural, p_chat, p_schema
+    def __init__(self, tok, p_natural=0.0, p_chat=0.0, p_schema=0.0, p_control=0.0):
+        self.tok, self.p_natural, self.p_chat, self.p_schema, self.p_control = tok, p_natural, p_chat, p_schema, p_control
         self.end = tok.convert_tokens_to_ids("<|im_end|>")
         (self.nl,) = tok("\n", add_special_tokens=False)["input_ids"]
 
@@ -133,10 +134,56 @@ class Data:
         return self.enc(self.tok.apply_chat_template([{"role": "user", "content": req}], add_generation_prompt=True,
                                                      tokenize=False, enable_thinking=False))
 
+    def replay(self, ids, page, mid, inp):
+        """Put a page that already exists into the sequence, as if its records had just been fired and
+        accepted. Nothing is learned at these positions. -> the reply to its last record"""
+        prev = feat(al.OK, 0)
+        for k, (name, p, v, r, text) in enumerate(page):
+            ids.append(self.nl)
+            inp.append((len(ids) - 1, prev))
+            prev = feat(al.OK, k + 1, (al.KIND[name], int(p), int(v), int(r)))
+            mid.append((len(ids) - 1, prev))
+            ids.extend(self.enc(text) if text else [])
+        return prev
+
+    def wiring(self, rng, p_bug):
+        """The controller's sequence: the request, the page replayed, then one position per wire."""
+        import ctl_gen
+        req, page, wires = ctl_gen.example(rng)
+        bugs = set(rng.sample(range(len(wires)), min(len(wires), rng.choice([1, 1, 2])))) if rng.random() < p_bug else set()
+        ids, tgt, mid, inp = self.prompt(req), {}, [], []
+        prev = self.replay(ids, page, mid, inp)
+        state, start = cl.Wires(page), len(ids)
+
+        def emit(rec, reply, learn):
+            nonlocal prev
+            ids.append(self.nl)
+            inp.append((len(ids) - 1, prev))
+            tgt[len(ids) - 1] = rec if learn else None
+            prev = feat(reply, state.at() + (reply == al.OK), rec)
+            mid.append((len(ids) - 1, prev))
+
+        for k, (name, p, v, r) in enumerate(wires):
+            if k in bugs:
+                bad, reply = ctl_gen.corrupt(rng, state, (name, p, v, r))
+                if bad:
+                    emit(bad, reply, False)
+            emit((al.KIND[name], p, v, r), al.OK, True)
+            state.add(al.KIND[name], p, v, r)
+        ids.append(self.nl)
+        inp.append((len(ids) - 1, prev))
+        tgt[len(ids) - 1] = (al.END, 0, 0, 0)
+        ids.append(self.end)
+        lab = [-100] * start + [self.nl] * (len(ids) - 1 - start) + [self.end]   # a wire has no words: after each comes the next
+        lab[start] = -100                                    # the first wire position is given, not predicted
+        return ids, lab, tgt, mid, inp
+
     def example(self, seed, p_bug=0.35):
         """Teacher-forced sequence for one request. -> ids, LM labels, head targets {pos: record or None},
         middle-layer replies [(pos, feat)], input replies [(pos, feat)]"""
         rng = random.Random(seed)
+        if self.p_control and rng.random() < self.p_control:
+            return self.wiring(rng, p_bug)
         req, recs = gen.example(seed, p_natural=self.p_natural, p_chat=self.p_chat, p_schema=self.p_schema)
         bugs = set(rng.sample(range(1, len(recs)), min(len(recs) - 1, rng.choice([1, 1, 2])))) if rng.random() < p_bug else set()
         ids = self.prompt(req)
@@ -198,10 +245,12 @@ def losses(base, hs, wl, lab, tgt, device):
 
 
 @torch.no_grad()
-def generate(model, emb, heads, hook, data, req, device, max_pos=600, fault=None, app=None, trace=None):
+def generate(model, emb, heads, hook, data, req, device, max_pos=600, fault=None, app=None, trace=None, page=None):
     """Free-running. The CPU (al.App) receives every record the head fires and answers it.
-    fault=k: the first time record k arrives, damage it on the way.  -> app, positions used, ended properly"""
-    app = app or al.App()
+    fault=k: the first time record k arrives, damage it on the way.  -> app, positions used, ended properly
+    page: records that are already there. They are replayed first, and what the model then fires are
+    wires into that page (ui/ctllib.py), not new records."""
+    app = app or (cl.Wires(page) if page else al.App())
     st = dict(prev=feat(al.OK, 0), ended=False, open=False, hit=False, bad=0, stop=False, rec=False)
 
     def step(lg):
@@ -212,21 +261,28 @@ def generate(model, emb, heads, hook, data, req, device, max_pos=600, fault=None
             st["ended"] = True
             return None
         sent = rec
-        if fault is not None and len(app.records) == fault and not st["hit"]:
+        if fault is not None and app.at() == fault and not st["hit"]:
             st["hit"], sent = True, (rec[0], al.N_PARENT - 1, rec[2], rec[3])
         reply = app.add(*sent)
         if trace is not None:
-            trace.append((len(app.records) - (reply == al.OK), sent, al.REPLY[reply]))
+            trace.append((app.at() - (reply == al.OK), sent, al.REPLY[reply]))
         st["open"] = reply == al.OK
         st["bad"] = 0 if reply == al.OK else st["bad"] + 1
         st["stop"] = st["bad"] >= 4                        # the CPU gives up on a model that keeps sending the same wrong record
-        st["prev"] = feat(reply, len(app.records), sent)
+        st["prev"] = feat(reply, app.at(), sent)
         return st["prev"]
 
-    hook.mode, hook.step = "gen", None
-    out = model(inputs_embeds=emb(torch.tensor([data.prompt(req)], device=device)), use_cache=True)
+    ids, mid, inp = data.prompt(req), [], []
+    if page:
+        st["prev"] = data.replay(ids, page, mid, inp)
+    e = emb(torch.tensor([ids], device=device))
+    if inp:
+        e = e.clone()
+        e[0, [p for p, _ in inp]] += heads.read_in(torch.stack([f for _, f in inp]).to(device)).to(e.dtype)
+    hook.mode, hook.inject, hook.step = "train", mid, None     # the request and the page in one pass, replies added where they belong
+    out = model(inputs_embeds=e, use_cache=True)
     past, n, nxt = out.past_key_values, 0, data.nl
-    hook.step = step
+    hook.mode, hook.inject, hook.step = "gen", [], step
     while n < max_pos and not st["ended"]:
         e = emb(torch.tensor([[nxt]], device=device))
         st["rec"] = nxt == data.nl
@@ -266,6 +322,8 @@ def main():
     ap.add_argument("--natural", type=float, default=0.0, help="share of non-page examples that are requests in ordinary words (ui/data)")
     ap.add_argument("--chat", type=float, default=0.0, help="share of non-page examples from ui/chat_gen.py (menus, turns, pages over existing data)")
     ap.add_argument("--schema", type=float, default=0.0, help="share of examples that are data models (ui/model_gen.py); 1 trains the data-model specialist")
+    ap.add_argument("--control", type=float, default=0.0, help="share of examples that wire up an existing page (ui/ctl_gen.py); 1 trains the controller specialist")
+    ap.add_argument("--accum", type=int, default=1, help="examples averaged into each update (steadier than one at a time, same memory)")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
     if args.view and not args.stream:
@@ -297,11 +355,33 @@ def main():
     layers = _decoder_layers(base)
     layers[len(layers) // 2].register_forward_hook(hook)
     emb = model.get_input_embeddings()
-    data = Data(tok, args.natural, args.chat, args.schema)
+    data = Data(tok, args.natural, args.chat, args.schema, args.control)
 
     @torch.no_grad()
     def evaluate(tag, n=args.eval_n):
         model.eval()
+        if args.control >= 1:
+            # the controller specialist, on pages over kinds of table it never trained on. `exact` is every wire
+            # right and nothing else wired; the per-behaviour counts say which wires go wrong.
+            import ctl_gen
+            rng, r, by = random.Random(13), dict(exact=0, fixed=0), {}
+            what = lambda page, w: w[0] if w[0] != "button" else "button:" + ("delete" if page[w[3]][0] == "table" else "set" if page[w[3]][0] == "option" else "flip")
+            for i in range(n):
+                req, page, wires = ctl_gen.example(rng, held=True)
+                app, _, ended = generate(model, emb, heads, hook, data, req, device, page=page)
+                got = app.fired()
+                r["exact"] += ended and got == wires
+                for w in wires:
+                    c = by.setdefault(what(page, w), [0, 0])
+                    c[0] += w in got
+                    c[1] += 1
+                app2, _, e2 = generate(model, emb, heads, hook, data, req, device, page=page, fault=i % len(wires))
+                r["fixed"] += e2 and app2.fired() == wires
+            m = dict(exact=r["exact"] / n, fault_fixed=r["fixed"] / n, **{"wire_" + k: v[0] / v[1] for k, v in by.items()})
+            print(f"[eval {tag}] wiring pages over unseen kinds of table: every wire right {r['exact']}/{n}; one wire damaged in transit: still right {r['fixed']}/{n}\n"
+                  "   wires right, by what they wire: " + ", ".join(f"{k} {v[0]}/{v[1]}" for k, v in sorted(by.items())), flush=True)
+            model.train()
+            return m
         if args.schema >= 1:
             # the data-model specialist, on kinds of table it never trained on. `shape` is tables, fields,
             # types, options and links all right; `named` also has every table and field called what was asked.
@@ -433,14 +513,15 @@ def main():
     t0, agg, best = time.time(), [0.0, 0.0, 0.0], -1.0
     model.train()
     for s in range(args.steps):
-        ids, lab, tgt, mid, inp = data.example(rng.randrange(8_000_000))
-        hs, wl = run(base, emb, heads, hook, ids, mid, inp, device)
-        ce, hl, ex = losses(base, hs, wl, lab, tgt, device)
         opt.zero_grad(set_to_none=True)
-        (ce + hl).backward()
+        for _ in range(args.accum):                        # the gradients of several examples add up before one update
+            ids, lab, tgt, mid, inp = data.example(rng.randrange(8_000_000))
+            hs, wl = run(base, emb, heads, hook, ids, mid, inp, device)
+            ce, hl, ex = losses(base, hs, wl, lab, tgt, device)
+            ((ce + hl) / args.accum).backward()
+            agg = [agg[0] + ce.item() / args.accum, agg[1] + hl.item() / args.accum, agg[2] + ex / args.accum]
         torch.nn.utils.clip_grad_norm_(lora + list(heads.parameters()), 1.0)
         opt.step(); sched.step()
-        agg = [agg[0] + float(ce), agg[1] + float(hl), agg[2] + ex]
         if (s + 1) % 50 == 0:
             print(f"step {s + 1:4d} lm={agg[0] / 50:.3f} head={agg[1] / 50:.4f} records right {agg[2] / 50:.1%} "
                   f"({(time.time() - t0) / (s + 1):.2f}s/step, peak {torch.cuda.max_memory_allocated() / 2**30:.2f} GiB)", flush=True)
