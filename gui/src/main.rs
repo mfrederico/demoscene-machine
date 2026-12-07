@@ -188,7 +188,7 @@ fn open_db() -> rusqlite::Connection {
     let db = rusqlite::Connection::open(path).expect("open the data file");
     // one generic layout for every tool: the fields of a table can change from one generated tool to the next
     db.execute_batch(
-        "CREATE TABLE IF NOT EXISTS rows(id INTEGER PRIMARY KEY, tbl TEXT NOT NULL);
+        "CREATE TABLE IF NOT EXISTS rows(id INTEGER PRIMARY KEY AUTOINCREMENT, tbl TEXT NOT NULL);
          CREATE TABLE IF NOT EXISTS cells(row INTEGER NOT NULL, field TEXT NOT NULL, value TEXT NOT NULL, PRIMARY KEY(row, field));",
     )
     .expect("prepare the data file");
@@ -224,7 +224,8 @@ fn columns(db: &rusqlite::Connection, table: &str) -> Vec<(String, String)> {
 /// Make the table if the database lacks it, and add any column a field needs.
 fn prepare_table(db: &rusqlite::Connection, table: &str, fields: &[String]) {
     if real_table(db, table).is_none() {
-        db.execute(&format!("CREATE TABLE {} ({})", ident(table), fields.iter().map(|f| ident(f) + " TEXT").collect::<Vec<_>>().join(", ")), []).ok();
+        let cols = fields.iter().filter(|f| !f.eq_ignore_ascii_case(ID)).map(|f| ident(f) + " TEXT").collect::<Vec<_>>().join(", ");
+        db.execute(&format!("CREATE TABLE {} ({} INTEGER PRIMARY KEY AUTOINCREMENT, {})", ident(table), ident(ID), cols), []).ok();
     }
     let have: Vec<String> = columns(db, table).into_iter().map(|(c, _)| c.to_lowercase()).collect();
     for f in fields.iter().filter(|f| !have.contains(&f.to_lowercase())) {
@@ -239,6 +240,36 @@ fn sql_value(decl: &str, v: &str) -> String {
         return if v == "yes" { "1".into() } else { "0".into() };
     }
     v.to_string()
+}
+
+/// The column that says which row is which. It is never shown and never asked for: the viewer keeps
+/// it, so a row is still the same row after others are deleted, sorted or edited by hand.
+const ID: &str = "_id";
+
+/// Where a file's id column is, adding it if the file has none (rows are then numbered as they
+/// stand, from 1, which is what they were called before the column existed).
+fn keyed(head: &mut Vec<String>, lines: &mut [Vec<String>]) -> usize {
+    if let Some(at) = head.iter().position(|h| h.eq_ignore_ascii_case(ID)) {
+        let mut top = lines.iter().filter_map(|l| l[at].trim().parse::<i64>().ok()).max().unwrap_or(0);
+        for l in lines.iter_mut().filter(|l| l[at].trim().parse::<i64>().is_err()) {
+            top += 1;                                         // a row someone added by hand, with no id yet
+            l[at] = top.to_string();
+        }
+        return at;
+    }
+    head.push(ID.into());
+    for (n, l) in lines.iter_mut().enumerate() {
+        l.push((n + 1).to_string());
+    }
+    head.len() - 1
+}
+
+/// An id for a new row: later than every id there is, and never one that was used before
+/// (it is the time in milliseconds, so deleting the newest row does not free its id).
+fn fresh(lines: &[Vec<String>], at: usize) -> i64 {
+    let top = lines.iter().filter_map(|l| l[at].trim().parse::<i64>().ok()).max().unwrap_or(0);
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_millis() as i64).unwrap_or(0);
+    now.max(top + 1)
 }
 
 fn read_csv(file: &str) -> (Vec<String>, Vec<Vec<String>>) {
@@ -622,8 +653,14 @@ impl Page {
         match self.source(table) {
             Source::Csv(file) => {
                 let (head, lines) = read_csv(&file);
+                let at = head.iter().position(|h| h.eq_ignore_ascii_case(ID));
+                let mut top = at.map(|at| lines.iter().filter_map(|l| l[at].trim().parse::<i64>().ok()).max().unwrap_or(0)).unwrap_or(0);
                 for (n, l) in lines.into_iter().enumerate() {
-                    out.push((n as i64, head.iter().map(|h| h.to_lowercase()).zip(l).collect()));
+                    let id = match at {                       // no id column yet: rows are numbered as they stand, as keyed() will number them
+                        None => n as i64 + 1,
+                        Some(at) => l[at].trim().parse::<i64>().unwrap_or_else(|_| { top += 1; top }),
+                    };
+                    out.push((id, head.iter().map(|h| h.to_lowercase()).zip(l).filter(|(h, _)| h != ID).collect()));
                 }
             }
             Source::Sqlite(db) => {
@@ -639,7 +676,9 @@ impl Page {
                             rusqlite::types::Value::Real(x) => number(x),
                             rusqlite::types::Value::Text(t) => t,
                         };
-                        cells.insert(c.to_lowercase(), v);
+                        if !c.eq_ignore_ascii_case(ID) {
+                            cells.insert(c.to_lowercase(), v);
+                        }
                     }
                     Ok((r.get::<_, i64>(0)?, cells))
                 });
@@ -668,7 +707,9 @@ impl Page {
         match self.source(table) {
             Source::Csv(file) => {
                 let (mut head, mut lines) = read_csv(&file);
+                let key = keyed(&mut head, &mut lines);
                 let mut row = vec![String::new(); head.len()];
+                row[key] = fresh(&lines, key).to_string();
                 for (f, v) in values {
                     let at = head.iter().position(|h| h.to_lowercase() == f.to_lowercase()).unwrap_or_else(|| {
                         head.push(f.clone());                 // a field the file did not have yet: a new column
@@ -708,8 +749,10 @@ impl Page {
     fn set(&self, table: &str, row: i64, field: &str, value: &str) {
         match self.source(table) {
             Source::Csv(file) => {
-                let (head, mut lines) = read_csv(&file);
-                if let (Some(at), Some(l)) = (head.iter().position(|h| h.to_lowercase() == field.to_lowercase()), lines.get_mut(row as usize)) {
+                let (mut head, mut lines) = read_csv(&file);
+                let key = keyed(&mut head, &mut lines);
+                let want = row.to_string();
+                if let (Some(at), Some(l)) = (head.iter().position(|h| h.to_lowercase() == field.to_lowercase()), lines.iter_mut().find(|l| l[key].trim() == want)) {
                     l[at] = value.to_string();
                     write_csv(&file, &head, &lines);
                 }
@@ -729,9 +772,11 @@ impl Page {
     fn delete(&self, table: &str, row: i64) {
         match self.source(table) {
             Source::Csv(file) => {
-                let (head, mut lines) = read_csv(&file);
-                if (row as usize) < lines.len() {
-                    lines.remove(row as usize);
+                let (mut head, mut lines) = read_csv(&file);
+                let key = keyed(&mut head, &mut lines);
+                let want = row.to_string();
+                if let Some(n) = lines.iter().position(|l| l[key].trim() == want) {
+                    lines.remove(n);
                     write_csv(&file, &head, &lines);
                 }
             }

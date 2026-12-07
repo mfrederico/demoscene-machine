@@ -69,12 +69,12 @@ def introspect(path):
         with open(path, newline="") as f:
             rows = list(csv.reader(f))
         head, body = (rows[0], rows[1:301]) if rows else ([], [])
-        return [spec(path.stem, [(h, "", [r[i] for r in body if i < len(r)]) for i, h in enumerate(head)])]
+        return [spec(path.stem, [(h, "", [r[i] for r in body if i < len(r)]) for i, h in enumerate(head) if h.lower() != "_id"])]   # _id: the viewer's row ids
     db = sqlite3.connect(f"file:{path}?mode=ro", uri=True)
     out = []
     for (t,) in db.execute("SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%' ORDER BY name"):
         q = '"' + t.replace('"', '""') + '"'
-        cols = [(c[1], c[2] or "") for c in db.execute(f"PRAGMA table_info({q})") if not (c[5] and c[1].lower() in ("id", "rowid"))]
+        cols = [(c[1], c[2] or "") for c in db.execute(f"PRAGMA table_info({q})") if not (c[5] and c[1].lower() in ("id", "rowid", "_id"))]
         body = db.execute(f"SELECT {', '.join(chr(34) + c.replace(chr(34), chr(34) * 2) + chr(34) for c, _ in cols)} FROM {q} LIMIT 300").fetchall() if cols else []
         out.append(spec(t, [(c, d, [r[i] for r in body]) for i, (c, d) in enumerate(cols)]))
     return out

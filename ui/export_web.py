@@ -230,7 +230,8 @@ func ({L} {t.one}) SearchText() string {{
 
 
 def schema(tables):
-    return "".join(f'CREATE TABLE IF NOT EXISTS "{t.key}" (\n' + ",\n".join(f'    "{f[3]}" {SQL_T[f[1]]}' for f in t.fields) + "\n);\n\n" for t in tables.values())
+    # _id is the row's id (rowid is another name for it); AUTOINCREMENT: the id of a deleted row is never given out again
+    return "".join(f'CREATE TABLE IF NOT EXISTS "{t.key}" (\n    "_id" INTEGER PRIMARY KEY AUTOINCREMENT,\n' + ",\n".join(f'    "{f[3]}" {SQL_T[f[1]]}' for f in t.fields) + "\n);\n\n" for t in tables.values())
 
 
 DB_GO = """package models
@@ -774,7 +775,9 @@ def seed(app, out, tables):
                     except ValueError:
                         v = None
                 vals.append(v)
-            db.execute(f'INSERT INTO "{t.key}" ({", ".join(chr(34) + f[3] + chr(34) for f in t.fields)}) VALUES ({", ".join("?" for _ in t.fields)})', vals)
+            rid = str(r.get("_id") or "").strip()                         # the app's own row ids are kept
+            db.execute(f'INSERT INTO "{t.key}" ("_id", {", ".join(chr(34) + f[3] + chr(34) for f in t.fields)}) VALUES (?, {", ".join("?" for _ in t.fields)})',
+                       [int(rid) if rid.isdigit() else None] + vals)
         found[t.name] = len(rows)
     db.commit()
     return found
