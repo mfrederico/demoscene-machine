@@ -27,6 +27,7 @@ sys.path.insert(0, str(pathlib.Path(__file__).resolve().parent))
 import app_gen as gen  # noqa: E402
 import applib as al  # noqa: E402
 import ctllib as cl  # noqa: E402
+import model_gen  # noqa: E402
 
 TITLE = ["{T}", "{T}", "All {t}", "{T} desk", "Your {t}", "{T} board"]
 INTRO = ["Pick one from the list to see it.", "Everything in one place.", "Use the filters to narrow the list.", "Changes are saved as you make them."]
@@ -109,12 +110,16 @@ def example(rng, held=False):
     while True:
         name, one, fields = table(rng, held)
         low, vague, solo = name.lower(), rng.random() < 0.12, rng.random() < 0.15       # solo: no list, a page about a row picked elsewhere
-        others = rng.sample(PAGES + [one.replace(" ", "-"), low.replace(" ", "-")], rng.randint(1, 4)) if rng.random() < 0.6 else []
+        # the app's other pages: usual names, this table's own, and any words at all (unseen ones when held out)
+        words = model_gen.pool(held)[0]
+        names = (PAGES if not held or rng.random() < 0.3 else []) + [one.replace(" ", "-"), low.replace(" ", "-")] + rng.sample(words, 6) + ["-".join(rng.sample(words, 2))]
+        others = rng.sample(names, rng.randint(1, 5)) if rng.random() < 0.6 else []
         fm = None
         b = gen.Build()
         t = b.add("table", 0, 0, name)
         fid = {x["name"]: b.add("field", t, gen.TYPES[x["type"]], x["name"]) for x in fields}
-        b.add("heading", 0, 0, rng.choice(TITLE).format(T=name, t=low))
+        if rng.random() < 0.8:                               # most pages have a title, which is not the controller's to wire
+            b.add("heading", 0, 0, rng.choice(TITLE).format(T=name, t=low))
         if rng.random() < 0.25:
             b.add("text", 0, 2, rng.choice(INTRO))
         with_form = rng.choice(["no", "no", "no", "before", "after"])
@@ -160,7 +165,7 @@ def example(rng, held=False):
             for n, x in enumerate(rng.sample(fields, rng.randint(1, min(4, len(fields))))):
                 kind = "heading" if n == 0 and rng.random() < 0.7 else "text"
                 label = x["name"] if vague or rng.random() < 0.85 else rng.choice(GENERIC)
-                can.append(("show", b.add(kind, right, rng.choice([1, 2]) if kind == "heading" else rng.choice([0, 0, 1, 2]), label), x, label, kind))
+                can.append(("show", b.add(kind, right, rng.choice([0, 1, 1, 2]) if kind == "heading" else rng.choice([0, 0, 1, 2]), label), x, label, kind))
             if rng.random() < 0.3:
                 b.add("text", right, 2, rng.choice(EMPTY).format(o=one))
             if rng.random() < 0.3:
@@ -188,7 +193,7 @@ def example(rng, held=False):
             fm = form(b, 0, t, one, fields, fid)
         if solo and not can:
             continue
-        if len(b.recs) + len(others) > 60 or len({x[2] if x[0] in ("find", "kill") else x[3] for x in can}) < len(can):
+        if len(b.recs) > cl.OTHERS or len({x[2] if x[0] in ("find", "kill") else x[3] for x in can}) < len(can):
             continue                                         # too long, or two components with the same label
 
         # what is asked for
@@ -263,9 +268,9 @@ def example(rng, held=False):
                     said.append(f_(KILL, L=q(x[2])))
             rng.shuffle(said)
         n = len(b.recs)
-        wires = [("rows", rows, mode, al.N_REF - 1 - others.index(opens) if opens else t)] if mode else []
+        wires = [("rows", rows, mode, cl.OTHERS + others.index(opens) if opens else t)] if mode else []
         if then:
-            wires.append(("form", fm, 0, al.N_REF - 1 - others.index(then)))
+            wires.append(("form", fm, 0, cl.OTHERS + others.index(then)))
         for x in asked:
             if x[0] == "show":
                 wires.append((x[4], x[1], 0, fid[x[2]["name"]]))
@@ -324,4 +329,4 @@ if __name__ == "__main__":
     print(f"3000 examples valid; page records min {min(n)} mean {sum(n) / len(n):.1f} max {max(n)}; wires min {min(w)} mean {sum(w) / len(w):.1f} max {max(w)}")
     for _ in range(4):
         req, page, wires, others = example(rng)
-        print("\n" + req + "\n" + gen.listing(page) + (f"other pages, from 63 down: {', '.join(others)}\n" if others else "") + "wires: " + "  ".join(f"{a} {b} {c} {d}" for a, b, c, d in wires))
+        print("\n" + req + "\n" + gen.listing(page) + (f"other pages, from 56: {', '.join(others)}\n" if others else "") + "wires: " + "  ".join(f"{a} {b} {c} {d}" for a, b, c, d in wires))
