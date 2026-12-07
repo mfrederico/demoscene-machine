@@ -246,11 +246,34 @@ def losses(base, hs, wl, lab, tgt, device):
 
 
 @torch.no_grad()
-def generate(model, emb, heads, hook, data, req, device, max_pos=600, fault=None, app=None, trace=None, page=None, others=()):
+class Shallow:
+    """Run only the layers up to the one the record head reads. A wire is four numbers taken there and
+    has no words, so the layers above it would only say 'next wire', which is known anyway."""
+
+    def __init__(self, model):
+        full = _decoder_layers(model.get_base_model() if hasattr(model, "get_base_model") else model)
+        self.at = next(m for m in model.modules() if getattr(m, "layers", None) is full)
+        self.full, self.keep = full, len(full) // 2 + 1
+
+    def __enter__(self):
+        self.at.layers = nn.ModuleList(list(self.full)[:self.keep])
+
+    def __exit__(self, *a):
+        self.at.layers = self.full
+
+
+def generate(model, emb, heads, hook, data, req, device, max_pos=600, fault=None, app=None, trace=None, page=None, others=(), shallow=None):
     """Free-running. The CPU (al.App) receives every record the head fires and answers it.
     fault=k: the first time record k arrives, damage it on the way.  -> app, positions used, ended properly
     page: records that are already there. They are replayed first (then the names of the app's other
-    pages), and what the model then fires are wires into that page (ui/ctllib.py), not new records."""
+    pages), and what the model then fires are wires into that page (ui/ctllib.py), not new records.
+    shallow: stop at the layer the record head reads (the default when wiring; shallow=False runs every layer)."""
+    if page and shallow is None:
+        shallow = True
+    if shallow is True:
+        assert page, "only wires have no words"
+        with Shallow(model):
+            return generate(model, emb, heads, hook, data, req, device, min(max_pos, len(page) + 12), fault, app, trace, page, others, shallow="inner")
     app = app or (cl.Wires(page, others) if page else al.App())
     st = dict(prev=feat(al.OK, 0), ended=False, open=False, hit=False, bad=0, stop=False, rec=False)
 
@@ -293,7 +316,7 @@ def generate(model, emb, heads, hook, data, req, device, max_pos=600, fault=None
         past, n = out.past_key_values, n + 1
         if st["ended"] or st["stop"]:
             break
-        nxt = int(out.logits[0, -1].argmax())
+        nxt = data.nl if shallow == "inner" else int(out.logits[0, -1].argmax())   # shallow: every position is a wire, until the head fires END
         if nxt == data.end:
             break
         if nxt != data.nl and st["open"]:
