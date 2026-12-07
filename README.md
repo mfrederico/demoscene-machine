@@ -164,12 +164,17 @@ page1: I need to track members: first name, last name, phone, email, notes
 /export out/myapp tailwind
 ```
 
-To watch it work, run `.venv/bin/python ui/trace_view.py apps/myapp` beside the chat and open
-http://localhost:8765. The chat is where you ask; the page shows the raw records as they are fired
-from the middle layer, what they amount to (the page as a tree, or the wires in words), the CPU's
-reply to each record on the same line, and a last pass that says whether a valid page came out.
-A RUN button at the top lights up when the model finished, the page is valid and the linter found
-no error; it opens that page in the viewer.
+To watch it work, run one thing and open http://localhost:8765:
+
+    .venv/bin/python ui/trace_view.py apps/myapp
+
+It starts the chat itself and shows three windows. Window 1 is the chat, with everything said
+before and up/down for earlier lines. Window 2 shows the raw records as they are fired from the
+middle layer and, under them, what they amount to (the page as a tree, or the wires in words).
+Window 3 is the CPU's reply to each record on the same line, a last pass that says whether a valid
+page came out, and the linter's findings. A RUN button at the top lights up when the model
+finished, the page is valid and the linter found no error; it opens that page in the viewer. Add
+`--watch` to only watch a chat that is running in a terminal.
 
 The viewer is also a linter: `gui/target/release/records-view --lint apps/myapp` reads the records
 the way the viewer runs them and reports what would do nothing, one finding per line

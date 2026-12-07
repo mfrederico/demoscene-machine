@@ -1,10 +1,14 @@
 """Watch the model work: what it fired, what came out, and what the CPU answered.
 
     .venv/bin/python ui/trace_view.py apps/myapp          # then open http://localhost:8765
+    .venv/bin/python ui/trace_view.py apps/myapp --watch  # only watch a chat that runs in a terminal
 
-Run it beside ui/chat.py on the same app folder. The chat is where you ask (window 1). This page is
-the other two windows, and follows the chat as it goes:
+It starts the chat shell (ui/chat.py) on the app folder itself and puts it in the page, so there is
+one thing to run. Three windows:
 
+    window 1            the chat: what you ask and what the shell answers, with everything said
+                        before (it is kept in the app folder, `.chat.log`). Up and down bring back
+                        earlier lines, as in the terminal; the box is an ordinary text field.
     window 2, top       the raw records, one line per position that fired: kind parent variant ref
     window 2, bottom    what they amount to: the page as a tree, or the wires in words
     window 3            the CPU's reply to each record, on the same line as the record it answers,
@@ -15,15 +19,19 @@ the other two windows, and follows the chat as it goes:
                         opens that page in the viewer (gui/), where it runs
 
 A refused record stays in the list, struck through, with the reason beside it; the record the model
-sent in its place is the next line. Nothing here talks to the model: it reads `.trace.json`, which
-the chat writes.
+sent in its place is the next line. This program does not load the model: the chat shell does, as
+a child of this one, and what it fires is read from `.trace.json`, which the chat writes. With
+--watch no chat is started (do not run two on one GPU) and window 1 says so.
 """
 import http.server
 import json
+import os
 import pathlib
 import re
+import signal
 import subprocess
 import sys
+import threading
 import urllib.parse
 
 VIEWER = pathlib.Path(__file__).resolve().parents[1] / "gui/target/release/records-view"
@@ -38,7 +46,14 @@ PAGE = r"""<!doctype html><meta charset="utf-8"><title>records trace</title>
   #run { font:inherit; font-weight:700; padding:4px 14px; border-radius:6px; border:1px solid #15803d; background:#16a34a; color:#fff; cursor:pointer }
   #run:disabled { background:#e2e8f0; border-color:#cbd5e1; color:#94a3b8; cursor:not-allowed } #ran { color:var(--mute) }
   select { font:inherit; padding:2px 4px; max-width:46ch }
-  main { display:grid; grid-template-columns:minmax(0,1.25fr) minmax(0,1fr); gap:1px; background:var(--line); min-height:0 }
+  main { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1.2fr) minmax(0,.9fr); gap:1px; background:var(--line); min-height:0 }
+  #chat { display:grid; grid-template-rows:auto 1fr auto; overflow:hidden }
+  #log { overflow:auto; padding:8px 14px; white-space:pre-wrap; word-break:break-word }
+  #log .in { color:#1d4ed8; font-weight:600; margin-top:6px } #log .sys { color:var(--mute); font-style:italic } #log .old { opacity:.55 }
+  #log .warn { color:#92400e } #log .err { color:var(--bad) }
+  #ask { display:flex; gap:8px; align-items:center; padding:8px 14px; border-top:1px solid var(--line); background:#fff }
+  #ask label { color:var(--mute); white-space:nowrap } #ask input { flex:1; min-width:0; font:inherit; padding:6px 8px; border:1px solid #cbd5e1; border-radius:6px; outline:none }
+  #ask input:focus { border-color:#1d4ed8 } #ask .busy { color:var(--mute) }
   .col { display:grid; grid-template-rows:1fr 1fr; gap:1px; background:var(--line); min-height:0 }
   .col.one { grid-template-rows:1fr }
   section { background:#fff; overflow:auto; min-height:0 }
@@ -60,6 +75,8 @@ PAGE = r"""<!doctype html><meta charset="utf-8"><title>records trace</title>
 </style>
 <header><b>records trace</b><select id="pick"></select><span class="req" id="req"></span><span id="ran"></span><button id="run" disabled>RUN &#9654;</button></header>
 <main>
+  <section id="chat"><h2>Window 1 &middot; what are we building</h2><div id="log"></div>
+    <div id="ask"><label id="who">&gt;</label><input id="line" autocomplete="off" spellcheck="false" placeholder="name: what the page should be    /wire name: what its parts do    /pages"><span class="busy" id="busy"></span></div></section>
   <div class="col">
     <section id="s-rec"><h2>Window 2 &middot; raw records fired from the middle layer</h2><div id="rec"></div></section>
     <section><h2>Window 2 &middot; what they amount to</h2><pre id="out"></pre></section>
@@ -120,6 +137,41 @@ $('run').onclick = async () => {
   catch (e) { $('ran').textContent = 'could not reach the trace server'; }
   setTimeout(() => { $('ran').textContent = ''; }, 6000);
 };
+// ---- window 1: the chat
+let seen = 0, hist = [], at = -1, draft = '';
+const line = $('line'), log = $('log');
+function put(l) {
+  const d = document.createElement('div');
+  d.className = l.kind + (l.old ? ' old' : '') + (/^\s*warning/.test(l.text) ? ' warn' : /^\s*error|Traceback|Error:/.test(l.text) ? ' err' : '');
+  d.textContent = l.kind === 'in' ? '> ' + l.text : l.text;
+  log.appendChild(d);
+  if (l.kind === 'in' && l.text.trim() && hist[hist.length - 1] !== l.text) hist.push(l.text);
+}
+async function chat() {
+  try {
+    const c = await (await fetch('chat?from=' + seen, {cache:'no-store'})).json();
+    const stuck = log.scrollHeight - log.scrollTop - log.clientHeight < 40;
+    c.lines.forEach(put); seen = c.n;
+    if (c.lines.length && stuck) log.scrollTop = log.scrollHeight;
+    $('who').textContent = c.prompt || '>';
+    $('busy').textContent = c.watch ? 'watching only' : !c.alive ? 'the chat has stopped' : c.ready ? '' : 'working ...';
+    line.disabled = c.watch || !c.alive;
+  } catch (e) { $('busy').textContent = 'no trace server'; }
+  setTimeout(chat, 300);
+}
+line.onkeydown = async ev => {
+  if (ev.key === 'Enter' && line.value.trim()) {
+    const text = line.value; line.value = ''; at = -1; draft = '';
+    await fetch('say', {method:'POST', body:text});
+    log.scrollTop = log.scrollHeight;
+  } else if (ev.key === 'ArrowUp' && hist.length) {
+    if (at < 0) { draft = line.value; at = hist.length; }
+    at = Math.max(0, at - 1); line.value = hist[at]; ev.preventDefault();
+  } else if (ev.key === 'ArrowDown' && at >= 0) {
+    at += 1; line.value = at >= hist.length ? draft : hist[at]; if (at >= hist.length) at = -1; ev.preventDefault();
+  }
+};
+chat(); line.focus();
 $('pick').onchange = () => { shown = +$('pick').value; follow = shown === runs.length - 1; draw(); };
 async function tick() {
   try {
@@ -138,18 +190,91 @@ tick();
 """
 
 
+class Chat:
+    """The chat shell (ui/chat.py) as a child of this program: lines go to it, what it prints comes back."""
+
+    def __init__(self, app, watch=False):
+        self.app, self.watch, self.lock = app, watch, threading.Lock()
+        self.file, self.lines, self.prompt, self.proc = app / ".chat.log", [], "", None
+        if self.file.exists():                                 # what was said before, so it can be scrolled back to
+            for l in self.file.read_text().splitlines()[-400:]:
+                try:
+                    self.lines.append(dict(json.loads(l), old=True))
+                except ValueError:
+                    pass
+        if watch:
+            return self.add("sys", "watching only: the chat runs in a terminal (ui/chat.py). Start this without --watch to type here.")
+        self.add("sys", f"starting the chat on {app}: loading the model ...")
+        env = dict(os.environ, PYTHONUNBUFFERED="1")
+        self.proc = subprocess.Popen([sys.executable, str(pathlib.Path(__file__).with_name("chat.py")), str(app), "--no-view"], env=env,
+                                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(app / ".chat.err", "w"), start_new_session=True)
+        threading.Thread(target=self.read, daemon=True).start()
+
+    def add(self, kind, text):
+        with self.lock:
+            self.lines.append(dict(kind=kind, text=text))
+            if kind != "sys":
+                with open(self.file, "a") as f:
+                    f.write(json.dumps(dict(kind=kind, text=text)) + "\n")
+
+    def read(self):
+        buf = b""
+        while True:
+            got = os.read(self.proc.stdout.fileno(), 65536)
+            if not got:
+                break
+            buf += got
+            *whole, buf = buf.split(b"\n")
+            for l in whole:
+                self.prompt = ""
+                self.add("out", l.decode(errors="replace").rstrip("\r"))
+            tail = buf.decode(errors="replace")
+            if tail.endswith("> "):                            # the shell is waiting: what it shows is the page it is on
+                self.prompt, buf = tail.strip(), b""
+        err = (self.app / ".chat.err").read_text()[-1500:]
+        self.prompt = ""
+        self.add("sys", "the chat has stopped." + (" Its last words:\n" + err if "Traceback" in err or "Error" in err else ""))
+
+    def alive(self):
+        return self.proc is not None and self.proc.poll() is None
+
+    def say(self, text):
+        text = text.replace("\r", " ").replace("\n", " ").strip()
+        if not text or not self.alive():
+            return "the chat is not running"
+        self.add("in", text)
+        self.prompt = ""
+        self.proc.stdin.write((text + "\n").encode())
+        self.proc.stdin.flush()
+        return "ok"
+
+    def since(self, start):
+        with self.lock:
+            return dict(lines=self.lines[start:], n=len(self.lines), ready=bool(self.prompt), prompt=self.prompt, alive=self.alive(), watch=self.watch)
+
+    def stop(self):
+        if self.alive():
+            self.proc.terminate()
+
+
 def main():
     args = [x for x in sys.argv[1:] if not x.startswith("--")]
     app = pathlib.Path(args[0] if args else "apps/myapp")
     port = int(next((x.split("=")[1] for x in sys.argv if x.startswith("--port=")), 8765))
 
+    app.mkdir(parents=True, exist_ok=True)
     running = {}                                               # page -> the viewer this server started for it
+    chat = Chat(app, watch="--watch" in sys.argv)
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
-            if self.path.split("?")[0].rstrip("/").endswith("trace"):
+            url = urllib.parse.urlparse(self.path)
+            if url.path.rstrip("/").endswith("trace"):
                 f = app / ".trace.json"
                 body, kind = (f.read_bytes() if f.exists() else b"[]"), "application/json"
+            elif url.path.rstrip("/").endswith("chat"):
+                start = int(urllib.parse.parse_qs(url.query).get("from", ["0"])[0] or 0)
+                body, kind = json.dumps(chat.since(start)).encode(), "application/json"
             else:
                 body, kind = PAGE.encode(), "text/html; charset=utf-8"
             self.send_response(200)
@@ -161,7 +286,10 @@ def main():
         def do_POST(self):                                     # RUN: open the page in the viewer
             url = urllib.parse.urlparse(self.path)
             page = urllib.parse.parse_qs(url.query).get("page", [""])[0]
-            if not url.path.rstrip("/").endswith("run"):
+            if url.path.rstrip("/").endswith("say"):
+                n = min(int(self.headers.get("Content-Length") or 0), 4000)
+                said, code = chat.say(self.rfile.read(n).decode(errors="replace")), 200
+            elif not url.path.rstrip("/").endswith("run"):
                 said, code = "no such thing", 404
             elif not VIEWER.exists():
                 said, code = "the viewer is not built: cd gui && cargo build --release", 200
@@ -186,9 +314,14 @@ def main():
         def log_message(self, *a):
             pass
 
-    json.loads((app / ".trace.json").read_text()) if (app / ".trace.json").exists() else None
-    print(f"trace of {app}: http://localhost:{port}   (run ui/chat.py {app} beside it)")
-    http.server.ThreadingHTTPServer(("localhost", port), Handler).serve_forever()
+    print(f"{app}: http://localhost:{port}")
+    signal.signal(signal.SIGTERM, lambda *a: (_ for _ in ()).throw(KeyboardInterrupt()))   # stopped from outside: take the chat down too
+    try:
+        http.server.ThreadingHTTPServer(("localhost", port), Handler).serve_forever()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        chat.stop()
 
 
 if __name__ == "__main__":

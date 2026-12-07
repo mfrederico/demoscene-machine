@@ -17,8 +17,9 @@ Then, at the prompt:
     /export out/myapp tailwind                       write the app as a Go web project (ui/export_web.py)
     /pages   /show stock   /drop stock   /quit
 
-To watch what the model fires and what the CPU answers, run `ui/trace_view.py apps/myapp` beside
-the shell and open the address it prints: the raw records, what they amount to, each reply, and a
+To watch what the model fires and what the CPU answers, run `ui/trace_view.py apps/myapp` in place
+of this shell (it starts the shell itself and puts it in a web page; `--watch` if this shell is
+already running in a terminal) and open the address it prints: the raw records, what they amount to, each reply, and a
 last pass that says whether a valid page came out.
 
 The prompt is a line editor: left/right and Home/End move in the line, up/down bring back earlier
