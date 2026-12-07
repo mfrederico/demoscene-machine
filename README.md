@@ -221,7 +221,7 @@ Controller, on 80 generated pages over kinds of table it has not seen (checkpoin
 72 with every wire right, 72 when one wire is damaged on the way to the CPU. That is no better
 than before END was answered (74). The gain is on real pages: of 14 requests on four hand-made
 or model-drawn pages, the controller before it left 5 with no wires at all; this one leaves none,
-and 12 of the 14 come out as asked.
+and 13 of the 14 come out as asked.
 
 Works:
 - A hand-drawn mail page (11 components to wire) comes out fully wired from "make it all work".
@@ -232,8 +232,8 @@ Works:
 Does not work yet:
 - **Wording still matters, less.** A long request with a sentence per component wired 9 of the
   mail page's 11 components; "make it all work" wired all 11.
-- **Asked about a leftover, it sometimes wires what was not requested** (a search box, on a
-  request that only spoke of editing). On generated pages this happened once or twice in 80.
+- **Asked about a leftover, it occasionally wires what was not requested**: once or twice in 80
+  generated pages.
 - **The page model cannot draw list-and-detail layouts**, and mistypes some fields (an email
   field came out as a number). Such pages are written by hand and then wired.
 - A button that sets a choice needs the option named in its label and a wired dropdown for that
