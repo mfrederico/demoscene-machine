@@ -21,3 +21,4 @@ gui/target/
 ui/run_*.log
 apps/
 out/
+asm/ckpt_*/
