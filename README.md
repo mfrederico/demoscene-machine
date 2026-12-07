@@ -169,6 +169,12 @@ http://localhost:8765. The chat is where you ask; the page shows the raw records
 from the middle layer, what they amount to (the page as a tree, or the wires in words), the CPU's
 reply to each record on the same line, and a last pass that says whether a valid page came out.
 
+The viewer is also a linter: `gui/target/release/records-view --lint apps/myapp` reads the records
+the way the viewer runs them and reports what would do nothing, one finding per line
+(`page:record: error|warning: what`): a button wired to nothing, a detail heading on a page where no
+row can be picked, a search box with no list to narrow, a form nothing saves. The chat runs it after
+every page and every wiring, and the trace page shows it under the final pass.
+
 The trained adapters are not in this repository or published yet; the chat shell expects them in
 `ui/ckpt_chat2` (pages), `ui/ckpt_model2` (data model) and `ui/ckpt_ctl6` (controller).
 

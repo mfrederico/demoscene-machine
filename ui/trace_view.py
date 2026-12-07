@@ -8,7 +8,9 @@ the other two windows, and follows the chat as it goes:
     window 2, top       the raw records, one line per position that fired: kind parent variant ref
     window 2, bottom    what they amount to: the page as a tree, or the wires in words
     window 3            the CPU's reply to each record, on the same line as the record it answers,
-                        and at the end one last pass: is what came out a valid page
+                        and at the end two last passes: is what came out a valid page, and the
+                        viewer's linter (records-view --lint): is there anything on it that would
+                        do nothing, such as a button wired to nothing or a detail no row can reach
 
 A refused record stays in the list, struck through, with the reason beside it; the record the model
 sent in its place is the next line. Nothing here talks to the model: it reads `.trace.json`, which
@@ -42,6 +44,9 @@ PAGE = r"""<!doctype html><meta charset="utf-8"><title>records trace</title>
   .k { color:#1d4ed8 } .t { color:#9a3412 } .r { color:#6d28d9 } .c { color:var(--mute) }
   .final { margin:10px 14px; padding:8px 10px; border:1px solid var(--line); border-radius:6px }
   .final.ok { border-color:#86efac; background:#f0fdf4; color:var(--ok) } .final.bad { border-color:#fca5a5; background:#fef2f2; color:var(--bad) }
+  .final.warn { border-color:#fcd34d; background:#fffbeb; color:#92400e }
+  .lint { display:flex; gap:10px; padding-top:4px; white-space:normal } .lint .n { width:3.5ch; text-align:right; opacity:.7; flex:none }
+  .lint.error { color:var(--bad) } .lint.warning { color:#92400e }
   .final.run { color:var(--mute) } .stats { color:var(--mute); padding:0 14px 10px }
 </style>
 <header><b>records trace</b><select id="pick"></select><span class="req" id="req"></span></header>
@@ -82,6 +87,10 @@ function draw() {
     const e = r.end, good = e.valid && e.ended;
     const say = !e.ended ? 'did not finish: the model never fired END' : e.valid ? (r.what === 'model' ? 'finished' : 'final pass: a valid page') : 'final pass failed: ' + esc(e.why);
     $('fin').innerHTML = `<div class="final ${good ? 'ok' : 'bad'}">${say}</div><div class="stats">${r.events.length} fired, ${r.events.length - bad} accepted, ${bad} refused &middot; ${e.positions} positions &middot; ${e.secs}s</div>`;
+    const L = e.lint || [], errs = L.filter(x => x[1] === 'error').length;
+    $('fin').innerHTML += e.lint === null || e.lint === undefined ? '' :
+      `<div class="final ${errs ? 'bad' : L.length ? 'warn' : 'ok'}">lint (what the viewer would do with it): ${L.length ? errs + ' error' + (errs === 1 ? '' : 's') + ', ' + (L.length - errs) + ' warning' + (L.length - errs === 1 ? '' : 's') : 'nothing to report'}` +
+      L.map(x => `<div class="lint ${x[1]}"><span class="n">${esc(x[0].split(':')[1])}</span><span>${esc(x[1])}: ${esc(x[2])}</span></div>`).join('') + '</div>';
     $('out').innerHTML = (e.told.length ? e.told.map(x => '<span class="k">wire</span>  ' + esc(x)).join('\n') + '\n\n<span class="c">the page after wiring</span>\n' : '') + tree(e.tree);
   }
   if (follow) for (const id of ['s-rec', 's-rep']) $(id).scrollTop = $(id).scrollHeight;

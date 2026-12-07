@@ -129,6 +129,7 @@ def main():
         app, used, ended = ta.generate(model, emb, heads, hook, data, request, "cuda", app=Live(), trace=tr)
         tree = app.tree()
         tr.done(app, ended, used, time.time() - t0)
+        last["page"] = name
         kinds = [x[0] for x in tree]
         print(f"  {name}: {len(tree)} records in {used} positions, {time.time() - t0:.1f}s"
               + (f", {app.rejected} rejected and resent" if app.rejected else "") + ("" if ended else "  (did not finish)"))
@@ -205,9 +206,26 @@ def main():
                 ok, why = True, ""
             except Exception as e:  # noqa: BLE001
                 ok, why = False, str(e)[:300] or type(e).__name__
-            self.end = dict(ended=bool(ended), positions=used, secs=round(secs, 2), valid=ok, why=why, rejected=app.rejected,
+            self.end = dict(ended=bool(ended), positions=used, secs=round(secs, 2), valid=ok, why=why, rejected=app.rejected, lint=None,
                             tree=[list(x) for x in tree], told=cl.told(tree, app.fired()) if isinstance(app, cl.Wires) else [])
             self.write()
+            last["trace"] = self
+
+        def lint(self, page):
+            """What the viewer would not do with this page (gui/src/lint.rs), once its records are on disk."""
+            exe = ROOT / "gui/target/release/records-view"
+            if not exe.exists() or self.end is None:
+                return []
+            got = subprocess.run([str(exe), "--lint", str(app_dir), page], capture_output=True, text=True)
+            self.end["lint"] = [l.split(": ", 2) for l in got.stdout.splitlines()]      # [where, error|warning, what]
+            self.write()
+            return self.end["lint"]
+
+    last = {}
+
+    def linted(page):
+        for where, level, what in (last["trace"].lint(page) if last.get("trace") else []):
+            print(f"  {level} at record {where.split(':')[1]}: {what}")
 
     def specialist(name, ck, text, page=None, others=()):
         """Run one request through a specialist: the same model with another adapter and other heads."""
@@ -251,6 +269,7 @@ def main():
         print(f"  {name}: {len(app.wires)} wires" + (f", {app.rejected} refused and resent" if app.rejected else "") + ("" if ended else "  (did not finish)"))
         for line in cl.told(app.tree(), app.fired()):
             print("    " + line)
+        linted(name)
 
     def schema(text):
         """The data-model specialist: a description -> the app's tables (data.model)."""
@@ -416,6 +435,8 @@ def main():
                 settle(name, said[0], known[0]["table"])
             if (app_dir / f"{name}.wiring").exists():          # the page was drawn again: wire it again
                 wire(name)
+            else:
+                linted(name)                                   # what the viewer would not do with it as drawn
 
 
 if __name__ == "__main__":

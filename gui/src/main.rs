@@ -61,6 +61,8 @@ use std::{
     time::{Duration, Instant},
 };
 
+mod lint;
+
 #[derive(Clone, PartialEq)]
 struct Rec {
     kind: String,
@@ -1237,6 +1239,10 @@ impl Render for Page {
 }
 
 fn main() {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("--lint") {      // check an app's records and say what the viewer would not do
+        std::process::exit(lint::run(&args[1..]));
+    }
     let path = std::env::args().nth(1).unwrap_or_else(|| "/dev/shm/ui_records.txt".to_string());
     application().with_assets(assets::Assets).run(move |cx| {
         init(cx);
