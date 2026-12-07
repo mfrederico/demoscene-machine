@@ -193,20 +193,6 @@ def generate(dec, emb, heads, hook, data, req, device, asm, max_pos=900, fault=N
     return n
 
 
-class Keep(A.Asm):
-    """An assembler that also remembers every line it accepted, in order."""
-
-    def __init__(self, *a, **k):
-        super().__init__(*a, **k)
-        self.taken = []
-
-    def add(self, r):
-        reply = super().add(r)
-        if reply == A.OK or reply >= A.STATE0:
-            self.taken.append(tuple(int(x) for x in r))
-        return reply
-
-
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--model", default="Qwen/Qwen3.5-0.8B")
@@ -260,7 +246,7 @@ def main():
         for i in range(n):
             seed = 9_000_000 + i
             req, recs, state = gen.example(seed)
-            asm = Keep(state=state)
+            asm = A.Asm(state=state)
             used = generate(dec, emb, heads, hook, data, req, device, asm, max_pos=len(recs) + 40)
             r["exact"] += asm.ended and asm.taken == recs
             r["ended"] += asm.ended
@@ -275,7 +261,7 @@ def main():
                 c = by.setdefault(key[0], [0, 0])
                 c[0] += got.get(key) == body
                 c[1] += 1
-            asm2 = Keep(state=state)
+            asm2 = A.Asm(state=state)
             r["pos"] += generate(dec, emb, heads, hook, data, req, device, asm2, max_pos=len(recs) + 40, fault=20 + 37 * i % 120)
             r["fixed"] += asm2.ended and asm2.taken == recs
         m = dict(exact=r["exact"] / n, ended=r["ended"] / n, fault_fixed=r["fixed"] / n, run_right=r["right"] / r["lines"],
@@ -295,7 +281,7 @@ def main():
         print(req, "\n", flush=True)
         mc = bl.Machine(headless=args.headless)
         try:
-            asm, t0 = Keep(bl.BarePort(mc)), time.time()
+            asm, t0 = A.Asm(bl.BarePort(mc)), time.time()
 
             def on_line(r, reply):
                 name = A.OPS[min(r[0], len(A.OPS) - 1)]

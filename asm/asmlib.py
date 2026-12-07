@@ -156,7 +156,7 @@ class Asm:
     def __init__(self, port=None, state=EMPTY):
         self.port, self.state = port, state
         self.sections, self.cur, self.routines = [], None, {}
-        self.rejected, self.ended, self.log = 0, False, []
+        self.rejected, self.ended, self.taken = 0, False, []      # taken: every line accepted, in order
 
     def at(self):
         """(section number, lines in it so far): where the next line goes."""
@@ -213,6 +213,7 @@ class Asm:
         if reply != OK:
             self.rejected += 1
             return reply
+        self.taken.append(r)
         name, imm, lab = OPS[r[0]], imm_of(r), r[-1]
         if name == "end":
             self._flush()
@@ -318,13 +319,7 @@ class Asm:
 
     def listing(self):
         """Everything accepted so far, as assembler source."""
-        out = []
-        for sec in self.sections:
-            out.append(f"{sec.kind} {sec.n}")
-            out += [text(r) for r in sec.recs]
-            if sec.ran:
-                out.append(f"run {sec.n}")
-        return "\n".join(out) + "\n"
+        return "\n".join(text(r) for r in self.taken) + "\n"
 
     def gas(self, sec):
         """Have clang's assembler build the routine. -> its words (li is written out as lui + addi, as here)."""
@@ -369,9 +364,11 @@ def parse(src):
     out, labels = [], {}
     lab = lambda x: labels.setdefault(x, len(labels) + 1)
     num = lambda x: int(x, 0)
+    names = {note_name(m): m for m in range(128)}
+    note = lambda x: names[x] if x in names else num(x)
     for raw in src.split("\n"):
-        ln = raw.split("#")[0].strip()
-        while (m := re.match(r"^(\w+):\s*", ln)):
+        ln = re.sub(r"(^|\s)#.*", "", raw).strip()        # a comment starts at a # that follows a space (F#4 is a note)
+        while (m := re.match(r"^([.\w]+):\s*", ln)):
             out.append(rec("label", label=lab(m.group(1))))
             ln = ln[m.end():]
         if not ln:
@@ -385,7 +382,7 @@ def parse(src):
                 labels.clear()
             out.append(rec(op, imm=num(s[1])))
         elif op == ".note":
-            out.append(rec(op, imm=num(s[1]) | num(s[2]) << 8))
+            out.append(rec(op, imm=note(s[1]) | note(s[2]) << 8))
         elif op in R_OPS:
             out.append(rec(op, s[1], s[2], s[3]))
         elif op in I_OPS or op in SH_OPS:

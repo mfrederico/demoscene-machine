@@ -2,6 +2,7 @@
 
     .venv/bin/python ui/trace_view.py apps/myapp          # then open http://localhost:8765
     .venv/bin/python ui/trace_view.py apps/myapp --watch  # only watch a chat that runs in a terminal
+    .venv/bin/python ui/trace_view.py apps/asm --asm      # the assembly shell (asm/boot.py): a demo written as assembly
 
 It starts the chat shell (ui/chat.py) on the app folder itself and puts it in the page, so there is
 one thing to run. Three windows:
@@ -64,6 +65,8 @@ PAGE = r"""<!doctype html><meta charset="utf-8"><title>records trace</title>
   .rep { padding:1px 14px; height:21px; white-space:nowrap; display:flex; gap:10px } .rep .n { color:var(--mute); width:3.5ch; text-align:right }
   .rep.ok { color:var(--ok) } .rep.bad { color:var(--bad); font-weight:600 }
   .rep.head { color:var(--mute) } .rep.end, .row.end { color:#92400e }
+  .row.a { grid-template-columns:4ch 8ch 5ch 5ch 5ch 9ch 3ch } .row.a .n, .rep.a .n { width:4ch }
+  .rep.mach { color:#1d4ed8; font-weight:600 } .lab { color:#6d28d9 } .dir { color:#9a3412 }
   pre { margin:0; padding:8px 14px; font:inherit; white-space:pre-wrap }
   .k { color:#1d4ed8 } .t { color:#9a3412 } .r { color:#6d28d9 } .c { color:var(--mute) }
   .final { margin:10px 14px; padding:8px 10px; border:1px solid var(--line); border-radius:6px }
@@ -97,8 +100,32 @@ function tree(t) {                       // the accepted records, indented under
     return `<span class="c">${String(i).padStart(2)}</span> ${'  '.repeat(depth[i])}<span class="k">${x[0]}</span>${v}${x[4] ? ' <span class="t">"' + esc(x[4]) + '"</span>' : ''}${ref}`;
   }).join('\n');
 }
+function asmLine(t) {                    // one line of assembly, coloured
+  t = esc(t);
+  if (/^\.L\d+:/.test(t)) return `<span class="lab">${t}</span>`;
+  if (!t.startsWith(' ')) return `<span class="dir">${t}</span>`;
+  return t.replace(/^(\s+)(\S+)/, '$1<span class="k">$2</span>').replace(/(\.L\d+)/g, '<span class="lab">$1</span>').replace(/(#.*)$/, '<span class="c">$1</span>');
+}
+function drawAsm(r) {
+  $('req').textContent = r.request.split('\n')[0];
+  $('rec').innerHTML = '<div class="row a head"><span class="n">#</span><span>op</span><span>rd</span><span>rs1</span><span>rs2</span><span>imm</span><span>lab</span></div>' +
+    r.events.map(e => `<div class="row a ${e.ok ? '' : 'bad'}"><span class="n">${e.n + 1}</span><span>${esc(e.rec[0])}</span><span>${e.rec[1]}</span><span>${e.rec[2]}</span><span>${e.rec[3]}</span><span>${e.rec[4]}</span><span>${e.rec[5]}</span></div>`).join('');
+  $('rep').innerHTML = '<div class="rep a head"><span class="n">#</span><span>the assembler, or the machine</span></div>' +
+    r.events.map(e => `<div class="rep a ${!e.ok ? 'bad' : e.reply === 'ok' ? 'ok' : 'mach'}"><span class="n">${e.n + 1}</span><span>${esc(e.reply)}</span></div>`).join('');
+  const out = $('out'), low = out.parentElement, stuck = low.scrollHeight - low.scrollTop - low.clientHeight < 60;
+  out.innerHTML = r.events.filter(e => e.ok).map(e => asmLine(e.text)).join('\n');
+  if (follow && stuck) low.scrollTop = low.scrollHeight;
+  const bad = r.events.filter(e => !e.ok).length, e = r.end;
+  $('fin').innerHTML = !e ? '<div class="final run">running &hellip;</div>' :
+    `<div class="final ${e.valid ? 'ok' : 'bad'}">final pass${e.valid ? '' : ' failed'}:<br>${e.said.map(esc).join('<br>')}</div>` +
+    `<div class="stats">${r.events.length} lines fired, ${r.events.length - bad} accepted, ${bad} refused &middot; ${e.positions} positions &middot; ${e.secs}s &middot; saved as ${esc(e.file)}</div>`;
+  $('run').disabled = !(e && e.valid);
+  $('run').title = !e ? 'still running' : e.valid ? 'assemble the saved listing again and run it on a fresh machine, without the model' : 'the final pass failed';
+  if (follow) for (const id of ['s-rec', 's-rep']) $(id).scrollTop = $(id).scrollHeight;
+}
 function draw() {
   const r = runs[shown]; if (!r) return;
+  if (r.what === 'asm') return drawAsm(r);
   const what = {page:'page', wire:'wires', model:'data model'}[r.what] || r.what;
   $('req').textContent = `${what}: ${r.request}`;
   const words = {}; if (r.end && r.what !== 'wire') r.end.tree.forEach((x, i) => words[i] = x[4]);
@@ -131,6 +158,7 @@ $('s-rec').onscroll = () => { $('s-rep').scrollTop = $('s-rec').scrollTop; };   
 $('s-rep').onscroll = () => { $('s-rec').scrollTop = $('s-rep').scrollTop; };
 $('run').onclick = async () => {
   const r = runs[shown]; if (!r) return;
+  if (r.what === 'asm') { await fetch('say', {method:'POST', body:'play ' + r.end.file}); $('ran').textContent = 'playing ' + r.end.file; setTimeout(() => { $('ran').textContent = ''; }, 6000); return; }
   const page = r.what === 'wire' ? ((r.end.lint || [])[0] || [''])[0].split(':')[0] || r.page || '' : r.name;
   $('ran').textContent = 'starting ...';
   try { $('ran').textContent = await (await fetch('run?page=' + encodeURIComponent(r.page || page), {method:'POST'})).text(); }
@@ -193,7 +221,7 @@ tick();
 class Chat:
     """The chat shell (ui/chat.py) as a child of this program: lines go to it, what it prints comes back."""
 
-    def __init__(self, app, watch=False):
+    def __init__(self, app, watch=False, asm=False):
         self.app, self.watch, self.lock = app, watch, threading.Lock()
         self.file, self.lines, self.prompt, self.proc = app / ".chat.log", [], "", None
         if self.file.exists():                                 # what was said before, so it can be scrolled back to
@@ -206,7 +234,8 @@ class Chat:
             return self.add("sys", "watching only: the chat runs in a terminal (ui/chat.py). Start this without --watch to type here.")
         self.add("sys", f"starting the chat on {app}: loading the model ...")
         env = dict(os.environ, PYTHONUNBUFFERED="1")
-        self.proc = subprocess.Popen([sys.executable, str(pathlib.Path(__file__).with_name("chat.py")), str(app), "--no-view"], env=env,
+        shell = [str(pathlib.Path(__file__).parents[1] / "asm/boot.py"), str(app)] if asm else [str(pathlib.Path(__file__).with_name("chat.py")), str(app), "--no-view"]
+        self.proc = subprocess.Popen([sys.executable, *shell, *[x for x in sys.argv if x == "--headless"]], env=env,
                                      stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=open(app / ".chat.err", "w"), start_new_session=True)
         threading.Thread(target=self.read, daemon=True).start()
 
@@ -264,7 +293,7 @@ def main():
 
     app.mkdir(parents=True, exist_ok=True)
     running = {}                                               # page -> the viewer this server started for it
-    chat = Chat(app, watch="--watch" in sys.argv)
+    chat = Chat(app, watch="--watch" in sys.argv, asm="--asm" in sys.argv)
 
     class Handler(http.server.BaseHTTPRequestHandler):
         def do_GET(self):
