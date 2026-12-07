@@ -57,6 +57,22 @@ class Trace:
             self.write()
 
 
+class LivePort(bl.BarePort):
+    """The machine's check, plus a look at the screen: a scene that runs but shows a flat or still
+    picture is reported as a hang, as the emulator does in training, so it gets written again."""
+
+    def check(self):
+        k, i = super().check()
+        if k == 0 and self.last_run:
+            import numpy as np
+            a = self.mc.screen()
+            time.sleep(0.5)
+            b = self.mc.screen()
+            if len(np.unique(b)) < 16 or float((a != b).mean()) < 0.12:
+                return 3, 0
+        return k, i
+
+
 def final(asm):
     """The last pass: did it end, does a real assembler agree, what did the machine say. -> (ok, [lines])"""
     out, ok = [], asm.ended
@@ -119,7 +135,7 @@ def main():
 
     def run(req, name, fresh=True, ref=None):
         tr = Trace(folder, name, req)
-        asm, t0 = A.Asm(bl.BarePort(machine(fresh))), time.time()
+        asm, t0 = A.Asm(LivePort(machine(fresh))), time.time()
         seen = []
 
         def on_line(r, reply, where=None):
@@ -143,6 +159,7 @@ def main():
         tr.end = dict(ended=asm.ended, positions=used, secs=round(time.time() - t0, 2), valid=ok, why="; ".join(said), said=said,
                       rejected=asm.rejected, listing=asm.listing(), file=src.name)
         tr.write()
+        said += [f"routines written again after the machine refused them: {asm.retries}"] if asm.retries else []
         print(f"{len(asm.taken)} lines accepted, {asm.rejected} refused, {used} positions, {time.time() - t0:.1f}s", flush=True)
         for s in said:
             print("  " + s, flush=True)

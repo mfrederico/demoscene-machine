@@ -152,6 +152,51 @@ def formula(rng):
     raise RuntimeError("no good formula found")
 
 
+class EmuPort:
+    """Stands in for the machine when there is none (training, tests). It keeps the words of each
+    routine, and `check` runs a scene's formula code in the emulator of train/rvasm.py: the same
+    three faults as the machine, and "hang" too when the picture is flat or does not move."""
+    MV_A2 = rvbare.encode("addi a2, s9, 0x0")                      # the last line before the formula's code
+
+    def __init__(self, state=A.EMPTY):
+        self.state, self.words, self.cur, self.last = state, {}, None, None
+
+    def probe(self):
+        return self.state
+
+    def data(self, n):
+        self.cur = None
+
+    def code(self, k):
+        self.cur, self.words[k] = k, []
+
+    def word(self, w):
+        if self.cur is not None:
+            self.words[self.cur].append(w)
+
+    def run(self, k):
+        self.last, self.cur = k, None
+
+    def wait(self, n):
+        pass
+
+    def check(self):
+        if not self.last:
+            return 0, 0
+        ws = self.words[self.last]
+        if self.MV_A2 not in ws:
+            return 3, 0
+        a = ws.index(self.MV_A2) + 1
+        b = next((i for i in range(a, len(ws)) if rvasm.decode(ws[i]) and rvasm.decode(ws[i])[0] == "andi"
+                  and rvasm.decode(ws[i])[1] == 10 and rvasm.decode(ws[i])[4] == 255), None)
+        if b is None:
+            return 3, 0
+        sc = rvasm.score(ws[a:b + 1])
+        if not sc["ok"]:
+            return sc["kind"], a + sc["idx"]
+        return (0, 0) if sc["good"] else (3, 0)
+
+
 def scene(sc):
     """One scene as assembler source: the pixel loops around the formula's code, then the palette."""
     col = [c.format(p1=sc["p1"], p2=sc["p2"]) for c in bg.COLOURS[sc["palette"]]]

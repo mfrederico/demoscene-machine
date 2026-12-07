@@ -7,6 +7,13 @@ lines, so only the layers up to the head are run, in training too.
 
     .venv/bin/python asm/train_asm.py --steps 3000 --accum 4
     .venv/bin/python asm/train_asm.py --eval-only
+    .venv/bin/python asm/train_asm.py --warm asm/ckpt_asm1 --ckpt asm/ckpt_asm2 --loop 4    # train on its own failed scenes
+
+The loop (--loop): the model writes scenes of new demos on its own; each is run (in the emulator
+that stands in for the machine) and compared with the reference. A scene the machine refuses (a
+fault, or a picture in which nothing moves) becomes a training sequence: the model's own wrong
+lines, the machine's answer, then the routine written again, correctly. Then it trains on those
+mixed with fresh demos, and goes round again.
     .venv/bin/python asm/train_asm.py --boot 9000001          # write test demo 9000001 into a live machine (window + sound)
 """
 import argparse
@@ -106,16 +113,24 @@ class Data:
         return self.tok(self.tok.apply_chat_template([{"role": "user", "content": req}], add_generation_prompt=True,
                                                      tokenize=False, enable_thinking=False), add_special_tokens=False)["input_ids"]
 
-    def example(self, seed, p_bug=0.35):
+    def example(self, seed, p_bug=0.35, retry=None):
         """Teacher-forced sequence for one demo. -> ids, head targets {pos: record or None},
-        middle-layer replies [(pos, feat)], input replies [(pos, feat)]"""
+        middle-layer replies [(pos, feat)], input replies [(pos, feat)]
+        retry = dict(k=scene, lines=[...]): the scene is first written with these wrong lines (the
+        model's own, from the loop), the machine refuses it, and it is written again."""
         rng = random.Random(seed)
         req, recs, state = gen.example(seed)
-        can = [k for k, r in enumerate(recs) if A.OPS[r[0]] in A.I_OPS or A.OPS[r[0]] in A.LOAD or A.OPS[r[0]] in A.STORE
-               or A.OPS[r[0]] in A.SH_OPS or A.OPS[r[0]] in ("label", ".byte")]
+        learn = [True] * len(recs)
+        if retry:
+            i = next(n for n, r in enumerate(recs) if r == A.rec("code", imm=retry["k"]))
+            j = next(n for n in range(i, len(recs)) if A.OPS[recs[n][0]] == "run")
+            recs = recs[:i + 1] + [tuple(l) for l in retry["lines"]] + recs[j:j + 2] + recs[i:]
+            learn = [True] * (i + 1) + [False] * (len(retry["lines"]) + 2) + [True] * (len(recs) - i - 3 - len(retry["lines"]))
+        can = [k for k, r in enumerate(recs) if learn[k] and (A.OPS[r[0]] in A.I_OPS or A.OPS[r[0]] in A.LOAD or A.OPS[r[0]] in A.STORE
+               or A.OPS[r[0]] in A.SH_OPS or A.OPS[r[0]] in ("label", ".byte"))]
         bugs = set(rng.sample(can, rng.choice([1, 2, 3, 4]))) if rng.random() < p_bug else set()
         ids, tgt, mid, inp = self.prompt(req), {}, [], []
-        asm = A.Asm(state=state)
+        asm = A.Asm(gen.EmuPort(state))
         prev = feat(A.OK, asm.at())
 
         def emit(r, reply, learn):
@@ -132,8 +147,10 @@ class Data:
                 if bad:
                     emit(bad, reply, False)
             reply = asm.add(r)
-            assert reply == A.OK or reply >= A.STATE0, (seed, A.text(r), A.REPLY[reply])
-            emit(r, reply, True)
+            if reply != A.OK and reply < A.STATE0:           # a wrong routine that the emulator did not refuse after all: without it
+                assert retry, (seed, A.text(r), A.REPLY[reply])
+                return self.example(seed, p_bug)
+            emit(r, reply, learn[k])
         return ids, tgt, mid, inp
 
 
@@ -157,9 +174,11 @@ def losses(wl, tgt, device):
 
 
 @torch.no_grad()
-def generate(dec, emb, heads, hook, data, req, device, asm, max_pos=900, fault=None, trace=None, on_line=None):
+def generate(dec, emb, heads, hook, data, req, device, asm, max_pos=900, fault=None, trace=None, on_line=None, prefix=(), until=None):
     """Free-running: every line the head fires goes to the assembler, and its answer comes back.
-    fault=k: line k is damaged on the way (its immediate no longer fits), once. -> positions used"""
+    fault=k: line k is damaged on the way (its immediate no longer fits), once.
+    prefix: lines taken as already written (they go to the assembler first); until: stop once a
+    line with this name has been accepted. -> positions used"""
     st = dict(prev=feat(A.OK, asm.at()), bad=0, n=0, hit=False, stop=False)
 
     def step(lg):
@@ -176,13 +195,23 @@ def generate(dec, emb, heads, hook, data, req, device, asm, max_pos=900, fault=N
             on_line(sent, reply)
         st["n"] += ok
         st["bad"] = 0 if ok else st["bad"] + 1
-        st["stop"] = st["bad"] >= 4                        # the assembler gives up on a model that keeps sending the same wrong line
+        st["stop"] = st["bad"] >= 4 or (ok and until is not None and A.OPS[sent[0]] == until)   # the assembler gives up on a model that keeps sending the same wrong line
         st["prev"] = feat(reply, asm.at(), sent)
         return st["prev"]
 
-    ids = data.prompt(req)
-    hook.mode, hook.inject, hook.step = "train", [], None
-    past = dec(inputs_embeds=emb(torch.tensor([ids], device=device)), use_cache=True).past_key_values
+    ids, mid, inp = data.prompt(req), [], []
+    for r in prefix:
+        ids.append(data.nl)
+        inp.append((len(ids) - 1, st["prev"]))
+        st["prev"] = feat(asm.add(r), asm.at(), r)
+        mid.append((len(ids) - 1, st["prev"]))
+    e = emb(torch.tensor([ids], device=device))
+    if inp:
+        e = e.clone()
+        e[0, [p for p, _ in inp]] += heads.read_in(torch.stack([f for _, f in inp]).to(device)).to(e.dtype)
+    hook.mode, hook.inject, hook.step = "train", mid, None
+    past = dec(inputs_embeds=e, use_cache=True).past_key_values
+    hook.inject = []
     hook.mode, hook.step = "gen", step
     nl, n = emb(torch.tensor([[data.nl]], device=device)), 0
     while n < max_pos and not asm.ended and not st["stop"]:
@@ -206,6 +235,10 @@ def main():
     ap.add_argument("--eval-every", type=int, default=500)
     ap.add_argument("--eval-n", type=int, default=12)
     ap.add_argument("--eval-only", action="store_true")
+    ap.add_argument("--loop", type=int, default=0, help="rounds of: write scenes alone, keep the ones the machine refuses, train on them")
+    ap.add_argument("--harvest", type=int, default=150, help="scenes written per round")
+    ap.add_argument("--round-steps", type=int, default=300, help="updates per round")
+    ap.add_argument("--p-retry", type=float, default=0.4, help="share of a round's examples that hold one of the model's own failed scenes")
     ap.add_argument("--boot", default=None, help="a test demo number, or a request of your own: write it into a live machine")
     ap.add_argument("--headless", action="store_true", help="with --boot: no window")
     ap.add_argument("--seed", type=int, default=0)
@@ -220,7 +253,7 @@ def main():
     base = AutoModelForCausalLM.from_pretrained(args.model, dtype=torch.bfloat16, device_map={"": 0})
     heads = Heads(base.config.get_text_config().hidden_size).to(device)
     training = not (args.eval_only or args.boot)
-    src = ck if (ck / "lora").exists() and not (training and args.warm) else pathlib.Path(args.warm) if args.warm else None
+    src = ck / "last" if args.loop and (ck / "last/lora").exists() else ck if (ck / "lora").exists() and not (training and args.warm) else pathlib.Path(args.warm) if args.warm else None
     if src:
         model = PeftModel.from_pretrained(base, src / "lora", is_trainable=training)
         heads.load_state_dict(torch.load(src / "heads.pt", map_location=device))
@@ -240,19 +273,20 @@ def main():
     @torch.no_grad()
     def evaluate(tag, n=args.eval_n):
         model.eval()
-        r = dict(exact=0, ended=0, fixed=0, pos=0, lines=0, right=0, rejected=0)
+        r = dict(exact=0, ended=0, fixed=0, pos=0, lines=0, right=0, rejected=0, retries=0)
         by = {}
         t0 = time.time()
         for i in range(n):
             seed = 9_000_000 + i
             req, recs, state = gen.example(seed)
-            asm = A.Asm(state=state)
+            asm = A.Asm(gen.EmuPort(state))
             used = generate(dec, emb, heads, hook, data, req, device, asm, max_pos=len(recs) + 40)
             r["exact"] += asm.ended and asm.taken == recs
             r["ended"] += asm.ended
             r["pos"] += used
             r["lines"] += len(recs)
             r["rejected"] += asm.rejected
+            r["retries"] += asm.retries
             first = next((k for k, (a, b) in enumerate(zip(asm.taken, recs)) if a != b), min(len(asm.taken), len(recs)))
             r["right"] += first                                # lines right before the first wrong one
             # by part: is each section the same as the reference's section of that number
@@ -261,7 +295,7 @@ def main():
                 c = by.setdefault(key[0], [0, 0])
                 c[0] += got.get(key) == body
                 c[1] += 1
-            asm2 = A.Asm(state=state)
+            asm2 = A.Asm(gen.EmuPort(state))
             r["pos"] += generate(dec, emb, heads, hook, data, req, device, asm2, max_pos=len(recs) + 40, fault=20 + 37 * i % 120)
             r["fixed"] += asm2.ended and asm2.taken == recs
         m = dict(exact=r["exact"] / n, ended=r["ended"] / n, fault_fixed=r["fixed"] / n, run_right=r["right"] / r["lines"],
@@ -270,7 +304,7 @@ def main():
               f"lines right before the first wrong one {r['right']}/{r['lines']} ({m['run_right']:.0%}); "
               f"one line damaged in transit: still right {r['fixed']}/{n}\n"
               "   sections right: " + ", ".join(f"{k} {v[0]}/{v[1]}" for k, v in sorted(by.items()))
-              + f"; lines the assembler refused: {r['rejected']}; {r['pos'] / (time.time() - t0):.0f} lines/s", flush=True)
+              + f"; lines the assembler refused: {r['rejected']}; routines written again: {r['retries']}; {r['pos'] / (time.time() - t0):.0f} lines/s", flush=True)
         model.train()
         return m
 
@@ -304,6 +338,8 @@ def main():
         return
 
     lora = [p for p in model.parameters() if p.requires_grad]
+    if args.loop:
+        return loop(args, ck, model, heads, lora, dec, emb, hook, data, evaluate, device)
     opt = torch.optim.AdamW([{"params": lora, "lr": args.lr}, {"params": heads.parameters(), "lr": args.head_lr}], weight_decay=0.0)
     sched = torch.optim.lr_scheduler.LambdaLR(opt, lambda s: min(1.0, (s + 1) / 30) * (0.1 + 0.45 * (1 + math.cos(math.pi * s / args.steps))))
     rng = random.Random(args.seed)
@@ -337,6 +373,78 @@ def main():
                 shutil.copy(last / "heads.pt", ck / "heads.pt")
                 (ck / "metrics.json").write_text(json.dumps(dict(step=s + 1, **m), indent=2))
                 print(f"   kept as the best so far ({ck})", flush=True)
+
+
+@torch.no_grad()
+def harvest(n, seed0, dec, emb, heads, hook, data, device):
+    """The model writes n scenes on its own, each from the reference lines up to its `code k`.
+    -> (failures [dict(seed, k, lines, reply)], counts)"""
+    out, c = [], dict(right=0, caught=0, silent=0, lost=0)
+    for q in range(n):
+        seed = seed0 + q
+        req, recs, state = gen.example(seed)
+        starts = [i for i, r in enumerate(recs) if A.OPS[r[0]] == "code" and A.imm_of(r)]
+        i = starts[q % len(starts)]
+        k = A.imm_of(recs[i])
+        j = next(m for m in range(i, len(recs)) if A.OPS[recs[m][0]] == "run")
+        asm = A.Asm(gen.EmuPort(state))
+        generate(dec, emb, heads, hook, data, req, device, asm, max_pos=j - i + 12, prefix=recs[:i + 1], until="check")
+        sec = asm.routines[k]
+        if not sec.ran or A.OPS[asm.taken[-1][0]] != "check":
+            c["lost"] += 1                                 # never got as far as running it
+        elif sec.recs == recs[i + 1:j]:
+            c["right"] += 1
+        elif k in asm.failed:
+            c["caught"] += 1
+            out.append(dict(seed=seed, k=k, lines=[list(x) for x in sec.recs]))
+        else:
+            c["silent"] += 1                               # wrong, and the machine saw nothing wrong with it
+    return out, c
+
+
+def loop(args, ck, model, heads, lora, dec, emb, hook, data, evaluate, device):
+    buf_file = ck / "failures.jsonl"
+    ck.mkdir(parents=True, exist_ok=True)
+    buf = [json.loads(l) for l in buf_file.read_text().splitlines()] if buf_file.exists() else []
+    opt = torch.optim.AdamW([{"params": lora, "lr": args.lr / 2}, {"params": heads.parameters(), "lr": args.head_lr / 2}], weight_decay=0.0)
+    rng, best, t0 = random.Random(args.seed + 77), -1.0, time.time()
+    for rnd in range(args.loop):
+        model.eval()
+        got, c = harvest(args.harvest, 5_000_000 + 100_000 * rnd + rng.randrange(90_000), dec, emb, heads, hook, data, device)
+        buf = (buf + got)[-3000:]
+        with open(buf_file, "a") as f:
+            f.writelines(json.dumps(x) + "\n" for x in got)
+        print(f"[round {rnd + 1}] {args.harvest} scenes written alone: {c['right']} right, {c['caught']} wrong and refused by the machine, "
+              f"{c['silent']} wrong but accepted, {c['lost']} never run; {len(buf)} failed scenes kept ({(time.time() - t0) / 60:.0f} min)", flush=True)
+        model.train()
+        agg = [0.0, 0.0]
+        for s in range(args.round_steps):
+            opt.zero_grad(set_to_none=True)
+            for _ in range(args.accum):
+                f = rng.choice(buf) if buf and rng.random() < args.p_retry else None
+                ids, tgt, mid, inp = data.example(f["seed"] if f else rng.randrange(8_000_000), retry=f)
+                wl = run(dec, emb, heads, hook, ids, mid, inp, device)
+                loss, ex = losses(wl, tgt, device)
+                (loss / args.accum).backward()
+                agg = [agg[0] + loss.item() / args.accum, agg[1] + ex / args.accum]
+            torch.nn.utils.clip_grad_norm_(lora + list(heads.parameters()), 1.0)
+            opt.step()
+            if (s + 1) % 50 == 0:
+                print(f"  round {rnd + 1} step {s + 1:4d} head={agg[0] / 50:.4f} lines right {agg[1] / 50:.1%}", flush=True)
+                agg = [0.0, 0.0]
+        last = ck / "last"
+        last.mkdir(parents=True, exist_ok=True)
+        model.save_pretrained(last / "lora")
+        torch.save(heads.state_dict(), last / "heads.pt")
+        m = evaluate(f"round {rnd + 1}")
+        score = m["exact"] + m["run_right"] / 10
+        if score > best:
+            best = score
+            shutil.rmtree(ck / "lora", ignore_errors=True)
+            shutil.copytree(last / "lora", ck / "lora")
+            shutil.copy(last / "heads.pt", ck / "heads.pt")
+            (ck / "metrics.json").write_text(json.dumps(dict(round=rnd + 1, **m), indent=2))
+            print(f"   kept as the best so far ({ck})", flush=True)
 
 
 def sections(recs):

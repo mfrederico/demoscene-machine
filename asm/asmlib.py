@@ -25,6 +25,9 @@ Sections and directives (they take the place of the CODE / DATA / RUN lines of t
     code k           start routine k (labels are local to a routine)
     run k            assemble routine k, write it, start it
     check            did it come up?  -> running fine | illegal instruction | bad memory access | hang
+                     (hang also covers a picture in which nothing moves). After any answer but
+                     "running fine" the routine may be written again: `code k` is accepted a second
+                     time and the new lines take the place of the old ones.
     wait n           hold until beat n
     .word v          a data word            .byte c    one character (packed four to a word)
     .note lead, bass one step of the tune: two MIDI note numbers, 0 = rest (the assembler holds
@@ -145,6 +148,7 @@ def text(r, gas=False):
 class Section:
     def __init__(self, kind, n):
         self.kind, self.n, self.recs, self.labels, self.size, self.bytes = kind, n, [], {}, 0, []
+        self.start = 0                                                 # where its first line is in Asm.taken
         self.words, self.ran = None, False
 
 
@@ -157,6 +161,7 @@ class Asm:
         self.port, self.state = port, state
         self.sections, self.cur, self.routines = [], None, {}
         self.rejected, self.ended, self.taken = 0, False, []      # taken: every line accepted, in order
+        self.last_run, self.failed, self.retries = None, set(), 0  # failed: routines the machine said were not running fine
 
     def at(self):
         """(section number, lines in it so far): where the next line goes."""
@@ -175,7 +180,7 @@ class Asm:
         if name == "data":
             return OK if imm < 64 else IMM
         if name == "code":
-            return IMM if imm >= 32 else DUP if imm in self.routines else OK
+            return IMM if imm >= 32 else DUP if imm in self.routines and imm not in self.failed else OK
         if name == "run":
             if imm not in self.routines:
                 return NO_ROUTINE
@@ -222,6 +227,8 @@ class Asm:
             reply = STATE0 + (self.port.probe() if self.port else self.state)
         elif name == "check":
             reply = CHECK0 + (self.port.check()[0] if self.port else 0)
+            if reply != CHECK0 and self.last_run is not None:
+                self.failed.add(self.last_run)
         elif name == "wait":
             if self.port:
                 self.port.wait(imm)
@@ -229,6 +236,12 @@ class Asm:
             self._flush()
             self.cur = Section(name, imm)
             self.sections.append(self.cur)
+            self.cur.start = len(self.taken) - 1
+            if name == "code" and imm in self.routines:     # written again after a failed check: the old lines are dropped
+                self.taken[self.routines[imm].start:] = [r]
+                self.cur.start = len(self.taken) - 1
+                self.failed.discard(imm)
+                self.retries += 1
             if name == "code":
                 self.routines[imm] = self.cur
             elif self.port:
@@ -242,7 +255,7 @@ class Asm:
                 for w in sec.words:
                     self.port.word(w)
                 self.port.run(imm)
-            sec.ran, self.cur = True, None
+            sec.ran, self.cur, self.last_run = True, None, imm
         else:
             cur = self.cur
             if name == "label":
