@@ -140,6 +140,16 @@ of the 24 layers. On 17 wiring requests this gave the same wires as the full dep
 faster (6.5 s against 3.8 s in total). The page and data-model specialists still run all 24,
 because their labels and names are ordinary text from the top of the model.
 
+### END is answered too
+
+When the controller fires END, the CPU looks at the page the way the linter does. If a component
+would still do nothing (an unwired button, search box, dropdown or tick box; a heading labelled
+like a field that shows nothing; a list nothing can be picked from while something needs a picked
+row), it answers "not done" with that component's number. The model wires it, or fires END again
+to leave it alone. Each component is asked about once, so the exchange always ends. In training,
+half the pages have some wires held back as if forgotten; the early END is not taught, the CPU's
+answer and the missing wire are.
+
 ## Try it
 
 Requirements: Linux, an NVIDIA GPU with about 2 GB free, a Python 3.12 venv in `.venv` (PyTorch,
@@ -183,7 +193,7 @@ row can be picked, a search box with no list to narrow, a form nothing saves. Th
 every page and every wiring, and the trace page shows it under the final pass.
 
 The trained adapters are not in this repository or published yet; the chat shell expects them in
-`ui/ckpt_chat2` (pages), `ui/ckpt_model2` (data model) and `ui/ckpt_ctl6` (controller).
+`ui/ckpt_chat2` (pages), `ui/ckpt_model2` (data model) and `ui/ckpt_ctl8` (controller).
 
 ## How it is trained
 
@@ -194,8 +204,8 @@ that the CPU refuses, followed by the right one, so the model learns to use the 
 labelled by hand and no reward is involved.
 
 ```
-.venv/bin/python ui/train_app.py --control 1 --warm ui/ckpt_ctl5 --ckpt ui/ckpt_ctl6 \
-    --steps 1500 --accum 4 --eval-every 250 --eval-n 80
+.venv/bin/python ui/train_app.py --control 1 --warm ui/ckpt_ctl7 --ckpt ui/ckpt_ctl8 \
+    --steps 3000 --accum 4 --eval-every 500 --eval-n 80
 ```
 
 `--control 1` trains the controller, `--schema 1` the data-model specialist; `--accum 4` averages
@@ -207,8 +217,11 @@ wrong, see that the generated pages rarely showed it, add it to the generator, t
 
 ## Where it stands
 
-Controller, on 80 generated pages over kinds of table it has not seen (checkpoint `ui/ckpt_ctl6`):
-74 with every wire right, 72 when one wire is damaged on the way to the CPU.
+Controller, on 80 generated pages over kinds of table it has not seen (checkpoint `ui/ckpt_ctl8`):
+72 with every wire right, 72 when one wire is damaged on the way to the CPU. That is no better
+than before END was answered (74). The gain is on real pages: of 14 requests on four hand-made
+or model-drawn pages, the controller before it left 5 with no wires at all; this one leaves none,
+and 12 of the 14 come out as asked.
 
 Works:
 - A hand-drawn mail page (11 components to wire) comes out fully wired from "make it all work".
@@ -217,10 +230,10 @@ Works:
 - A detail page about a row picked on another page.
 
 Does not work yet:
-- **Wording matters.** The same request in other words can give fewer wires or none. A long
-  request with a sentence per component did worse than "make it all work" on the mail page.
-- **Two cross-page actions on one page** ("clicking an order opens the order page, after saving
-  go to thanks") are sent to the wrong page about as often as the right one.
+- **Wording still matters, less.** A long request with a sentence per component wired 9 of the
+  mail page's 11 components; "make it all work" wired all 11.
+- **Asked about a leftover, it sometimes wires what was not requested** (a search box, on a
+  request that only spoke of editing). On generated pages this happened once or twice in 80.
 - **The page model cannot draw list-and-detail layouts**, and mistypes some fields (an email
   field came out as a number). Such pages are written by hand and then wired.
 - A button that sets a choice needs the option named in its label and a wired dropdown for that
