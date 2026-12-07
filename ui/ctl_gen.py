@@ -211,6 +211,9 @@ def example(rng, held=False):
             if opens:                                        # the row is shown on the page it opens, not on this one
                 asked = [x for x in asked if x[0] not in need]
             then = rng.choice(others) if others and fm and rng.random() < 0.5 else None
+            if len(others) > 1 and rows and fm and rng.random() < 0.5:   # both on one page, and not the same page: each has to be told apart
+                opens, then = rng.sample(others, 2)
+                asked = [x for x in asked if x[0] not in need]
             picks = any(x[0] in need for x in asked)
             if solo:
                 mode = 0
