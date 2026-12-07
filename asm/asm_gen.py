@@ -243,10 +243,9 @@ def request(sp):
     onoff = lambda v, a, b: a if v else b
     out = [f"Boot the bare RISC-V machine and run the demo \"{sp['name']}\" on it, in assembly.",
            f"Runtime: {sp['fps']} frames a second, {sp['sine']} sine table, watchdog {sp['watchdog']} s.",
-           f"Scroller: {sp['scroll_at']}, {sp['ink']}, {onoff(sp['scroll_fast'], 'fast', 'slow')}. Message: {sp['message']}",
+           f"Scroller: {sp['scroll_at']}, {sp['ink']}, {onoff(sp['scroll_fast'], 'fast', 'slow')}. Message: {' '.join('_' if c == ' ' else c for c in sp['message'])}",
            f"Synth: {onoff(sp['tempo_fast'], 'fast', 'slow')} tempo, {onoff(sp['lead_loud'], 'loud', 'soft')} lead, {onoff(sp['bass_loud'], 'loud', 'soft')} bass.",
-           "Lead: " + " ".join(A.note_name(l) for l, _ in sp["tune"]),
-           "Bass: " + " ".join(A.note_name(b) for _, b in sp["tune"])]
+           "Pattern, lead and bass each step: " + " |".join(f" {A.note_name(l)} {A.note_name(b)}" for l, b in sp["tune"]).strip() + " |"]
     for k, sc in enumerate(sp["scenes"], 1):
         pal = sc["palette"] + (f" {sc['p1']}/{sc['p2']}" if sc["palette"] == "rainbow" else "")
         out.append(f"Scene {k}: {sc['beats']} beats, {pal}, time x{1 << sc['speed']}: {sc['formula']}")

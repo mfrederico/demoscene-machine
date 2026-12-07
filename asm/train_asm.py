@@ -108,6 +108,14 @@ class Data:
         self.tok = tok
         self.end = tok.convert_tokens_to_ids("<|im_end|>")
         (self.nl,) = tok("\n", add_special_tokens=False)["input_ids"]
+        self.echoes = {}
+
+    def echo(self, r):
+        """The tokens an accepted line is read back as (asmlib.echo)."""
+        t = A.echo(r)
+        if t not in self.echoes:
+            self.echoes[t] = self.tok(t, add_special_tokens=False)["input_ids"] if t else []
+        return self.echoes[t]
 
     def prompt(self, req):
         return self.tok(self.tok.apply_chat_template([{"role": "user", "content": req}], add_generation_prompt=True,
@@ -140,6 +148,8 @@ class Data:
             tgt[len(ids) - 1] = r if learn else None
             prev = feat(reply, asm.at(), r)
             mid.append((len(ids) - 1, prev))
+            if reply == A.OK or reply >= A.STATE0:
+                ids.extend(self.echo(r))
 
         for k, r in enumerate(recs):
             if k in bugs:
@@ -168,7 +178,8 @@ def losses(wl, tgt, device):
     pos = [j for j, r in tgt.items() if r is not None]
     want = torch.tensor([tgt[j] for j in pos], device=device)
     parts = slots(wl[pos])
-    loss = sum(F.cross_entropy(s, want[:, i]) for i, s in enumerate(parts))
+    per = sum(F.cross_entropy(s, want[:, i], reduction="none") for i, s in enumerate(parts))
+    loss = per.mean() + per.topk(max(1, len(pos) // 10)).values.mean()   # most lines are easy; the hardest tenth counts again
     exact = torch.stack([s.argmax(-1) == want[:, i] for i, s in enumerate(parts)]).all(0).float().mean().item()
     return loss, exact
 
@@ -179,7 +190,7 @@ def generate(dec, emb, heads, hook, data, req, device, asm, max_pos=900, fault=N
     fault=k: line k is damaged on the way (its immediate no longer fits), once.
     prefix: lines taken as already written (they go to the assembler first); until: stop once a
     line with this name has been accepted. -> positions used"""
-    st = dict(prev=feat(A.OK, asm.at()), bad=0, n=0, hit=False, stop=False)
+    st = dict(prev=feat(A.OK, asm.at()), bad=0, n=0, hit=False, stop=False, echo=[])
 
     def step(lg):
         r = decode(lg)
@@ -194,6 +205,7 @@ def generate(dec, emb, heads, hook, data, req, device, asm, max_pos=900, fault=N
         if on_line:
             on_line(sent, reply)
         st["n"] += ok
+        st["echo"] = data.echo(sent) if ok else []
         st["bad"] = 0 if ok else st["bad"] + 1
         st["stop"] = st["bad"] >= 4 or (ok and until is not None and A.OPS[sent[0]] == until)   # the assembler gives up on a model that keeps sending the same wrong line
         st["prev"] = feat(reply, asm.at(), sent)
@@ -205,6 +217,7 @@ def generate(dec, emb, heads, hook, data, req, device, asm, max_pos=900, fault=N
         inp.append((len(ids) - 1, st["prev"]))
         st["prev"] = feat(asm.add(r), asm.at(), r)
         mid.append((len(ids) - 1, st["prev"]))
+        ids.extend(data.echo(r))
     e = emb(torch.tensor([ids], device=device))
     if inp:
         e = e.clone()
@@ -218,6 +231,10 @@ def generate(dec, emb, heads, hook, data, req, device, asm, max_pos=900, fault=N
         e = nl + heads.read_in(st["prev"].to(device)).to(nl.dtype)[None, None]
         past = dec(inputs_embeds=e, past_key_values=past, use_cache=True).past_key_values
         n += 1
+        if st["echo"] and not asm.ended and not st["stop"]:   # the line just accepted, read back as text
+            hook.step = None
+            past = dec(inputs_embeds=emb(torch.tensor([st["echo"]], device=device)), past_key_values=past, use_cache=True).past_key_values
+            hook.step = step
     hook.step, hook.mode = None, "train"
     return n
 
@@ -239,6 +256,7 @@ def main():
     ap.add_argument("--harvest", type=int, default=150, help="scenes written per round")
     ap.add_argument("--round-steps", type=int, default=300, help="updates per round")
     ap.add_argument("--p-retry", type=float, default=0.4, help="share of a round's examples that hold one of the model's own failed scenes")
+    ap.add_argument("--diag", type=int, default=0, help="N unseen demos: each section written alone from a correct start; where the first wrong line falls")
     ap.add_argument("--boot", default=None, help="a test demo number, or a request of your own: write it into a live machine")
     ap.add_argument("--headless", action="store_true", help="with --boot: no window")
     ap.add_argument("--seed", type=int, default=0)
@@ -252,7 +270,7 @@ def main():
     tok = AutoTokenizer.from_pretrained(args.model)
     base = AutoModelForCausalLM.from_pretrained(args.model, dtype=torch.bfloat16, device_map={"": 0})
     heads = Heads(base.config.get_text_config().hidden_size).to(device)
-    training = not (args.eval_only or args.boot)
+    training = not (args.eval_only or args.boot or args.diag)
     src = ck / "last" if args.loop and (ck / "last/lora").exists() else ck if (ck / "lora").exists() and not (training and args.warm) else pathlib.Path(args.warm) if args.warm else None
     if src:
         model = PeftModel.from_pretrained(base, src / "lora", is_trainable=training)
@@ -336,6 +354,9 @@ def main():
     if args.eval_only:
         evaluate("saved model")
         return
+    if args.diag:
+        model.eval()
+        return diag(args.diag, dec, emb, heads, hook, data, device)
 
     lora = [p for p in model.parameters() if p.requires_grad]
     if args.loop:
@@ -445,6 +466,48 @@ def loop(args, ck, model, heads, lora, dec, emb, hook, data, evaluate, device):
             shutil.copy(last / "heads.pt", ck / "heads.pt")
             (ck / "metrics.json").write_text(json.dumps(dict(round=rnd + 1, **m), indent=2))
             print(f"   kept as the best so far ({ck})", flush=True)
+
+
+@torch.no_grad()
+def diag(n, dec, emb, heads, hook, data, device, show=6):
+    """Each section of n unseen demos written alone, from the reference lines up to its opening
+    line. Per part: sections right, lines right, how far in the first wrong line is, examples."""
+    by = {}
+    for q in range(n):
+        req, recs, state = gen.example(9_000_000 + q)
+        part = gen.parts(recs)
+        starts = [i for i, r in enumerate(recs) if A.OPS[r[0]] in ("data", "code")]
+        for i in starts:
+            j = next((m for m in range(i + 1, len(recs)) if A.OPS[recs[m][0]] in ("data", "code", "run", "wait", "end")), len(recs))
+            want = recs[i + 1:j]
+            if not want:
+                continue
+            asm = A.Asm(gen.EmuPort(state))
+            generate(dec, emb, heads, hook, data, req, device, asm, max_pos=len(want) + 4, prefix=recs[:i + 1])
+            got = asm.taken[i + 1:i + 1 + len(want)]
+            d = by.setdefault(part[i], dict(n=0, ok=0, lines=0, same=0, first=[], ex=[], slot=[0] * 6))
+            d["n"] += 1
+            d["lines"] += len(want)
+            d["same"] += sum(a == b for a, b in zip(got, want))
+            k = next((k for k, (a, b) in enumerate(zip(got, want)) if a != b), len(got))
+            if k == len(want):
+                d["ok"] += 1
+                continue
+            d["first"].append(k / len(want))
+            if k < len(got):
+                a, b = got[k], want[k]
+                for t, (lo, hi) in enumerate(((0, 1), (1, 2), (2, 3), (3, 4), (4, 12), (12, 13))):
+                    d["slot"][t] += tuple(a[lo:hi]) != tuple(b[lo:hi])
+                d["ex"].append(f"line {k + 1} of {len(want)}: wanted `{A.text(b).strip()}`, wrote `{A.text(a).strip()}`")
+            else:
+                d["ex"].append(f"stopped after {k} of {len(want)} lines")
+    for name, d in sorted(by.items()):
+        f = sorted(d["first"])
+        print(f"{name}: {d['ok']}/{d['n']} sections right; lines the same as the reference {d['same']}/{d['lines']} ({d['same'] / d['lines']:.0%}); "
+              + (f"first wrong line at {f[len(f) // 2]:.0%} of the section (median); " if f else "")
+              + "slot wrong in the first wrong line: " + ", ".join(f"{t} {v}" for t, v in zip(("op", "rd", "rs1", "rs2", "imm", "label"), d["slot"])))
+        for e in d["ex"][:show]:
+            print("    " + e)
 
 
 def sections(recs):

@@ -99,6 +99,26 @@ def _h(v):
     return f"-{-v:#x}" if v < 0 else f"{v:#x}"
 
 
+def echo(r):
+    """What an accepted line is read back as: a few words of plain text that follow the line in the
+    model's context, so that it sees what it has written the way it sees the request. Letters and
+    notes are spelled as the request spells them; an instruction is its name and its number.
+    Tables of words and section marks other than `code` are not read back."""
+    name = OPS[r[0]] if r[0] < len(OPS) else "?"
+    imm = imm_of(r)
+    if name == ".byte":
+        return " " + (chr(imm) if 32 < imm < 127 else "_")
+    if name == ".note":
+        return f" {note_name(imm & 255)} {note_name(imm >> 8 & 255)} |"
+    if name == "code":
+        return f" code {imm}"
+    if name in STRUCT or name == "?":
+        return ""
+    s = signed(imm)
+    has = name in I_OPS or name in SH_OPS or name in LOAD or name in STORE or name == "li"
+    return f" {name}" + (f" {s}" if has and -4096 < s < 4096 else "")
+
+
 def text(r, gas=False):
     """One record as a line of assembler source."""
     name = OPS[r[0]] if r[0] < len(OPS) else "?"
