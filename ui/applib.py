@@ -8,7 +8,9 @@ and five more kinds. With them the model describes a small working tool, not a p
 
     table     a set of rows the tool keeps (words = its name); goes straight under the page
     field     one column of a table: text, number, date, yes/no, choice (words = its name)
-    form      ref = the table it adds rows to
+    form      ref = the table it adds rows to; variant 1 also edits: it holds the row picked in a
+              list of that table, saving writes to that row, and a plain button inside it lets
+              the row go so the form is blank and adds again (create, read, update, delete)
     input, textarea, select, checkbox
               ref = the field the control fills in
     save      a button; ref = the form whose values it stores as a new row

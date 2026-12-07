@@ -44,6 +44,11 @@ OPEN = ["clicking a {o} opens the {P} page", "picking a row goes to {P}", "open 
         "selecting a {o} opens {P}", "a click on a row opens the {P} page about that {o}"]
 THEN = ["after saving go to {P}", "once a {o} is added open the {P} page", "saving takes me to {P}", "when the form is saved show the {P} page",
         "go back to {P} after adding a {o}"]
+EDIT = ["clicking a {o} loads it into the form for editing", "picking a {o} fills the form so I can edit it", "the form edits the picked {o}",
+        "let me edit a {o} by clicking it in the list", "when a {o} is picked the form holds it and saving updates it", "click a row to edit it in the form",
+        "if I click a record in the list it loads for edit", "I want to change a {o}: pick it, edit it in the form, save", "saving the form updates the picked {o}"]
+EDIT_SOLO = ["the form edits the picked {o}", "this form changes the {o} that was picked", "saving updates the picked {o}", "load the picked {o} into the form for editing"]
+SAVE = ["Add {o}", "Add {o}", "Save", "Save {o}", "Update", "Save changes", "Submit"]
 ABOUT = ["this page shows the picked {o}", "this page is about the {o} that was picked", "show the {o} picked on the other page", "everything here is about the selected {o}"]
 OTHER = ["Back", "main", "compose", "help", "Print", "Export", "Refresh", "settings", "Close"]
 
@@ -93,15 +98,19 @@ def table(rng, held):
     return d["table"], d["one"], fields
 
 
-def form(b, at, t, one, fields, fid):
+def form(b, at, t, one, fields, fid, rng=None):
     """An entry form: its controls belong to it and are not the controller's to wire."""
     c = b.add("card", at, 0)
-    b.add("heading", c, 1, f"Add {one}")
+    label = rng.choice(SAVE).format(o=one) if rng else f"Add {one}"
+    b.add("heading", c, 1, f"Add {one}" if label.startswith("Add") or rng.random() < 0.3 else rng.choice([one.capitalize(), f"Edit {one}", f"{one.capitalize()} details"]))
     f = b.add("form", c, 0, "", t)
     for x in fields:
         ty = gen.TYPES[x["type"]]
         gen.control(b, f, (x["name"], ty, x["options"]) if ty == gen.C else (x["name"], ty), fid[x["name"]])
-    b.add("save", b.add("row", f, 2), 0, f"Add {one}", f)
+    r = b.add("row", f, 2)
+    b.add("save", r, 0, label, f)
+    if rng and rng.random() < 0.25:                          # a plain button in the form: it only clears it
+        b.add("button", r, 3, rng.choice(["New", "Clear", "Cancel", "Reset"]))
     return f
 
 
@@ -114,6 +123,9 @@ def example(rng, held=False):
         words = model_gen.pool(held)[0]
         names = (PAGES if not held or rng.random() < 0.3 else []) + [one.replace(" ", "-"), low.replace(" ", "-")] + rng.sample(words, 6) + ["-".join(rng.sample(words, 2))]
         others = rng.sample(names, rng.randint(1, 5)) if rng.random() < 0.6 else []
+        own = one.replace(" ", "-")                          # a page called what a row is called: "clicking an order opens the order page"
+        if others and own not in others and rng.random() < 0.35:
+            others[rng.randrange(len(others))] = own
         fm = None
         b = gen.Build()
         t = b.add("table", 0, 0, name)
@@ -124,7 +136,7 @@ def example(rng, held=False):
             b.add("text", 0, 2, rng.choice(INTRO))
         with_form = rng.choice(["no", "no", "no", "before", "after"])
         if with_form == "before":
-            fm = form(b, 0, t, one, fields, fid)
+            fm = form(b, 0, t, one, fields, fid, rng)
         layout = rng.choice(["split", "split", "stack", "flat"])
         left = right = 0
         if layout == "split":
@@ -190,8 +202,8 @@ def example(rng, held=False):
                 if a[0] != "other":
                     can.append((a[0], i) + a[1:])
         if with_form == "after":
-            fm = form(b, 0, t, one, fields, fid)
-        if solo and not can:
+            fm = form(b, 0, t, one, fields, fid, rng)
+        if solo and not can and not fm:
             continue
         if len(b.recs) > cl.OTHERS or len({x[2] if x[0] in ("find", "kill") else x[3] for x in can}) < len(can):
             continue                                         # too long, or two components with the same label
@@ -208,13 +220,18 @@ def example(rng, held=False):
                     if s not in asked:
                         asked.append(s)
             opens = rng.choice(others) if others and rows and rng.random() < 0.35 else None
+            if opens and own in others and rng.random() < 0.5:
+                opens = own
             if opens:                                        # the row is shown on the page it opens, not on this one
                 asked = [x for x in asked if x[0] not in need]
             then = rng.choice(others) if others and fm and rng.random() < 0.5 else None
             if len(others) > 1 and rows and fm and rng.random() < 0.5:   # both on one page, and not the same page: each has to be told apart
                 opens, then = rng.sample(others, 2)
+                if own in others and rng.random() < 0.5:
+                    opens, then = own, rng.choice([x for x in others if x != own])
                 asked = [x for x in asked if x[0] not in need]
-            picks = any(x[0] in need for x in asked)
+            edits = bool(fm) and (solo or (rows and not opens)) and rng.random() < 0.45   # the form changes the picked row
+            picks = edits or any(x[0] in need for x in asked)
             if solo:
                 mode = 0
             elif not picks and not opens and b.recs[rows][2] == 0 and rng.random() < 0.15:
@@ -223,10 +240,13 @@ def example(rng, held=False):
                 mode = 3 if rng.random() < 0.3 else 2
             else:
                 mode = 0
-            if not asked and not mode and not then:
+            if mode == 1:
+                edits = False                                # nothing can be picked in that list
+            if not asked and not mode and not then and not edits:
                 continue
         if vague:
             opens = then = None
+            edits = False
             mode = 0 if solo else 2
         said, f_ = [], lambda bank, **k: rng.choice(bank).format(o=one, t=low, **k)
         if vague:
@@ -234,11 +254,13 @@ def example(rng, held=False):
         else:
             if then:
                 said.append(f_(THEN, P=then))
+            if edits:
+                said.append(f_(EDIT_SOLO if solo else EDIT))
             if mode == 1:
                 said.append(f_(EACH))
             elif opens:
                 said.append(f_(OPEN, P=opens))
-            elif mode and (rng.random() < 0.6 or not any(x[0] in need for x in asked)):
+            elif mode and (rng.random() < (0.3 if edits else 0.6) or not (edits or any(x[0] in need for x in asked))):
                 said.append(f_(PICK))
             if mode == 3:
                 said.append(f_(SHORT))
@@ -272,8 +294,8 @@ def example(rng, held=False):
             rng.shuffle(said)
         n = len(b.recs)
         wires = [("rows", rows, mode, cl.OTHERS + others.index(opens) if opens else t)] if mode else []
-        if then:
-            wires.append(("form", fm, 0, cl.OTHERS + others.index(then)))
+        if then or edits:
+            wires.append(("form", fm, int(edits), cl.OTHERS + others.index(then) if then else t))
         for x in asked:
             if x[0] == "show":
                 wires.append((x[4], x[1], 0, fid[x[2]["name"]]))

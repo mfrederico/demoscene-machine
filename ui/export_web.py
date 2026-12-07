@@ -286,6 +286,11 @@ class Page:
     def fld(self, i):
         return self.table_of(i).field(self.recs[i][4], self.recs[i][2])
 
+    def editing(self, i):
+        """The table whose picked row the control or button `i` edits: it is in a form of variant 1."""
+        f = self.in_form(i)
+        return self.table_of(self.recs[f][3]) if f is not None and self.recs[f][2] == 1 and self.recs[f][3] else None
+
     def target(self, words):
         return next((p for p in self.pages if slug(p) == slug(words)), None)
 
@@ -323,6 +328,11 @@ class Page:
         if k == "form":
             if r and self.table_of(r):
                 self.save(i)
+                if v == 1:                                                # it edits the picked row: say which one
+                    tb = self.use(self.table_of(r))
+                    out = box(th["form"], "form", f' id="form{i}" method="post" action="/{self.name}/save/{i}"')
+                    hid = f'{pad}  <input type="hidden" name="id" value="{{{{with .{tb.one}Picked}}}}{{{{.ID}}}}{{{{end}}}}">\n'
+                    return out.replace("\n", "\n" + hid, 1)
                 return box(th["form"], "form", f' id="form{i}" method="post" action="/{self.name}/save/{i}"')
             return box(th["form"], "form", ' onsubmit="return false"') if not r else f"{pad}<!-- not exported: a form that sends to an address -->\n"
         if k in ("heading", "text"):
@@ -341,16 +351,22 @@ class Page:
                         f'{pad}  <input type="hidden" name="id" value="{{{{with .{tb.one}Picked}}}}{{{{.ID}}}}{{{{end}}}}">\n'
                         f'{pad}  <button class="{cls}">{t}</button>\n{pad}</form>\n')
             page = self.target(words)
+            if not page and self.editing(i):                              # a plain button in an editing form lets the row go
+                return f'{pad}<a class="{cls}" href="/{self.name}">{t}</a>\n'
             return f'{pad}<a class="{cls}" href="/{page}">{t}</a>\n' if page else f'{pad}<button type="button" class="{cls}">{t}</button>\n'
         if k == "save":
             return f'{pad}<button type="submit" form="form{r}" class="{th["btn"][v]}">{t}</button>\n'
         loose = bool(r) and self.in_form(i) is None                      # outside a form: it narrows the lists
         name = f'form="filters" name="f{i}"' if loose else f'name="c{i}"'
+        ed = self.editing(i) if r and not loose else None                # in an editing form: it holds the picked row's value
+        if ed:
+            self.use(ed)
+            fn, pk = self.fld(r)[2], f"{{{{with .{ed.one}Picked}}}}"
         if k in ("input", "textarea"):
             kind = ["text", "email", "password", "number", "search", "date"][v] if k == "input" else None
-            value = f' value="{{{{.Query.Get "f{i}"}}}}"' if loose else ""
+            value = f' value="{{{{.Query.Get "f{i}"}}}}"' if loose else f' value="{pk}{{{{.{fn}}}}}{{{{end}}}}"' if ed else ""
             step = ' step="any"' if kind == "number" else ""
-            ctl = f'<input class="{th["input"]}" type="{kind}"{step} {name}{value}>' if kind else f'<textarea class="{th["input"]}" rows="4" {name}></textarea>'
+            ctl = f'<input class="{th["input"]}" type="{kind}"{step} {name}{value}>' if kind else f'<textarea class="{th["input"]}" rows="4" {name}>{f"{pk}{{{{.{fn}}}}}{{{{end}}}}" if ed else ""}</textarea>'
             return f'{pad}<label class="w-100 w-full">\n{pad}  <span class="{th["label"]}">{t}</span>\n{pad}  {ctl}\n{pad}</label>\n'
         if k == "select":
             opts = [esc(self.recs[c][4]) for c in self.kids(i)]
@@ -358,11 +374,12 @@ class Page:
                 body = "".join(f'{pad}    <option{{{{if eq (.Query.Get "f{i}") "{o}"}}}} selected{{{{end}}}}>{o}</option>\n' for o in ["All"] + opts)
                 extra = ' onchange="this.form.requestSubmit()"'
             else:
-                body, extra = "".join(f"{pad}    <option>{o}</option>\n" for o in opts), ""
+                on = (lambda o: f'{pk}{{{{if eq .{fn} "{o}"}}}} selected{{{{end}}}}{{{{end}}}}') if ed else (lambda o: "")
+                body, extra = "".join(f"{pad}    <option{on(o)}>{o}</option>\n" for o in opts), ""
             return (f'{pad}<label class="w-100 w-full">\n{pad}  <span class="{th["label"]}">{t}</span>\n'
                     f'{pad}  <select class="{th["select"]}" {name}{extra}>\n{body}{pad}  </select>\n{pad}</label>\n')
         if k == "checkbox":
-            on = f'{{{{if .Query.Get "f{i}"}}}} checked{{{{end}}}} onchange="this.form.requestSubmit()"' if loose else (" checked" if v == 1 else "")
+            on = f'{{{{if .Query.Get "f{i}"}}}} checked{{{{end}}}} onchange="this.form.requestSubmit()"' if loose else f"{pk}{{{{if .{fn}}}}} checked{{{{end}}}}{{{{end}}}}" if ed else (" checked" if v == 1 else "")
             return (f'{pad}<label class="{th["check"]}">\n{pad}  <input class="{th["check_input"]}" type="checkbox" value="yes" {name}{on}>\n'
                     f'{pad}  <span class="{th["check_label"]}">{t}</span>\n{pad}</label>\n')
         if k == "link":
@@ -433,12 +450,13 @@ class Page:
 
     def save(self, form):
         tb, then = self.table_of(self.recs[form][3]), self.target(self.recs[form][4])
-        sets, typed = [], []
+        sets, typed, cols = [], [], []
         for c in range(1, len(self.recs)):
             k, _, v, r, _ = self.recs[c]
             if not r or self.in_form(c) != form or k not in ("input", "textarea", "select", "checkbox"):
                 continue
             f = self.fld(r)
+            cols.append(f)
             if f[1] == 1:
                 sets.append(f'	row.{f[2]}, _ = strconv.ParseFloat(strings.ReplaceAll(strings.TrimSpace(r.FormValue("c{c}")), ",", ""), 64)')
             elif f[1] == 3:
@@ -447,6 +465,11 @@ class Page:
                 sets.append(f'	row.{f[2]} = strings.TrimSpace(r.FormValue("c{c}"))')
             if k in ("input", "textarea"):
                 typed.append(f'r.FormValue("c{c}")')
+        update = ""
+        if self.recs[form][2] == 1:                                       # an editing form: a picked row is changed, not added
+            update = ('	if id, err := strconv.ParseInt(r.FormValue("id"), 10, 64); err == nil { // a row is picked: change it\n'
+                      + "".join(f'		if err := models.Set{tb.one}(a.DB, id, "{f[3]}", row.{f[2]}); err != nil {{\n			http.Error(w, err.Error(), http.StatusInternalServerError)\n			return\n		}}\n' for f in cols)
+                      + f'		http.Redirect(w, r, "/{then or self.name}", http.StatusSeeOther)\n		return\n	}}\n')
         self.routes.append((f"POST /{self.name}/save/{form}", f"{self.go}Save{form}"))
         self.handlers.append(f"""
 // {self.go}Save{form} stores what the form holds as a new row of "{tb.name}".
@@ -457,7 +480,7 @@ func (a *App) {self.go}Save{form}(w http.ResponseWriter, r *http.Request) {{
 	}}
 	var row models.{tb.one}
 {chr(10).join(sets)}
-	if err := models.Insert{tb.one}(a.DB, row); err != nil {{
+{update}	if err := models.Insert{tb.one}(a.DB, row); err != nil {{
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}}

@@ -5622,6 +5622,7 @@ dependencies = [
  "csv",
  "gpui-kit",
  "image",
+ "jiff",
  "rusqlite",
  "serde_json",
  "ureq",

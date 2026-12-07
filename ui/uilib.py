@@ -24,7 +24,7 @@ KINDS = [
     ("row", True, 3, None, False),         # start, between, end
     ("grid", True, 4, None, False),        # 1-4 columns
     ("card", True, 2, None, False),        # plain, raised
-    ("form", True, 1, None, False),
+    ("form", True, 2, None, False),
     ("heading", False, 3, None, True),     # h1, h2, h3
     ("text", False, 3, None, True),        # normal, muted, small
     ("button", False, 8, None, True),      # primary, secondary, danger, ghost; 4-7 = the same four, large

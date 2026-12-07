@@ -366,7 +366,7 @@ def main():
             # right and nothing else wired; the per-behaviour counts say which wires go wrong.
             import ctl_gen
             rng, r, by = random.Random(13), dict(exact=0, fixed=0), {}
-            what = lambda page, w: (w[0] + ":open" if w[3] >= len(page) else w[0] if w[0] != "button" else
+            what = lambda page, w: ("form:edit" + ("+open" if w[3] >= len(page) else "") if w[0] == "form" and w[2] else w[0] + ":open" if w[3] >= len(page) else w[0] if w[0] != "button" else
                                     "button:" + ("delete" if page[w[3]][0] == "table" else "set" if page[w[3]][2] == al.CHOICE else "flip"))
             for i in range(n):
                 req, page, wires, others = ctl_gen.example(rng, held=True)

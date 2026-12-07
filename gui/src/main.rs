@@ -97,6 +97,7 @@ struct Page {
     dates: HashMap<usize, Entity<DatePickerState>>,
     grids: HashMap<usize, Entity<TableState<Grid>>>,
     selected: HashMap<String, i64>,   // table name -> the row picked in a list
+    loaded: HashMap<usize, Option<i64>>, // an editing form -> the row its controls were last filled from
     narrowed: String,                 // what the search boxes and filters held at the last tick
     db: rusqlite::Connection,
     // the HTTP side: what each address last returned, when it was last asked, what is in flight
@@ -394,6 +395,7 @@ impl Page {
         self.dates.clear();
         self.grids.clear();
         self.selected.clear();
+        self.loaded.clear();
         self.checks.clear();
         cx.notify();
     }
@@ -523,6 +525,7 @@ impl Page {
 
     fn tick(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.tell(window, cx);
+        self.fill(window, cx);
         let now = format!("{:?}", self.loose(cx));          // a search box or filter changed: the lists are out of date
         if now != self.narrowed {
             self.narrowed = now;
@@ -755,7 +758,62 @@ impl Page {
         None
     }
 
+    /// An editing form (variant 1) holds the row picked in a list of its table, and is blank when none
+    /// is picked. Whenever the pick changes its controls are filled again.
+    fn fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        for form in 1..self.recs.len() {
+            let table = self.recs[form].refr;
+            if self.recs[form].kind != "form" || self.recs[form].variant != 1 || table == 0 || table >= form || self.recs[table].kind != "table" {
+                continue;
+            }
+            let id = self.selected.get(&self.recs[table].text.to_lowercase()).copied();
+            if self.loaded.get(&form) == Some(&id) {
+                continue;
+            }
+            let bound: Vec<usize> = (1..self.recs.len()).filter(|&c| self.recs[c].refr != 0 && self.form_of(c) == Some(form)).collect();
+            let ready = bound.iter().all(|c| match self.recs[*c].kind.as_str() {
+                "input" if self.recs[*c].variant == 5 => self.dates.contains_key(c),
+                "input" | "textarea" => self.inputs.contains_key(c),
+                "select" => self.selects.contains_key(c),
+                _ => true,
+            });
+            if !ready || bound.is_empty() {
+                continue;                                     // not drawn yet: the next tick fills it
+            }
+            let row = id.and_then(|id| self.rows_of(table).into_iter().find(|r| r.0 == id)).map(|r| r.1);
+            for c in bound {
+                let value = row.as_ref().and_then(|r| r.get(&self.recs[self.recs[c].refr].text.to_lowercase()).cloned());
+                match self.recs[c].kind.as_str() {
+                    "input" if self.recs[c].variant == 5 => {
+                        let day = value.and_then(|v| v.trim().parse::<jiff::civil::Date>().ok());
+                        let s = self.dates[&c].clone();
+                        s.update(cx, |s, cx| s.set_date(Date::Single(day), window, cx));
+                    }
+                    "input" | "textarea" => {
+                        let s = self.inputs[&c].clone();
+                        s.update(cx, |s, cx| s.set_value(value.unwrap_or_default(), window, cx));
+                    }
+                    "select" => {
+                        let (opts, s) = self.selects[&c].clone();
+                        let at = value.and_then(|v| opts.iter().position(|o| o.to_lowercase() == v.to_lowercase())).unwrap_or(0);
+                        if !opts.is_empty() {
+                            s.update(cx, |s, cx| s.set_selected_index(Some(IndexPath::default().row(at)), window, cx));
+                        }
+                    }
+                    "checkbox" => {
+                        let on = value.map(|v| yes(&v)).unwrap_or(self.recs[c].variant == 1);
+                        self.checks.insert(c, on);
+                    }
+                    _ => {}
+                }
+            }
+            self.loaded.insert(form, id);
+            cx.notify();
+        }
+    }
+
     /// A save button was pressed: store what the form's bound controls hold as a new row, then empty them.
+    /// An editing form with a row picked writes to that row; the pick is then let go and the form is blank.
     fn save(&mut self, form: usize, window: &mut Window, cx: &mut Context<Self>) {
         let table = self.recs[form].refr;
         if table == 0 || table >= self.recs.len() {
@@ -807,6 +865,16 @@ impl Page {
             return;                                           // nothing typed: not a row
         }
         let row: Vec<(String, String)> = values.iter().map(|(_, f, v)| (f.clone(), v.trim().to_string())).collect();
+        let name = self.recs[table].text.clone();
+        if let (1, Some(&id)) = (self.recs[form].variant, self.selected.get(&name.to_lowercase())) {
+            row.iter().for_each(|(f, v)| self.set(&name, id, f, v));
+            self.selected.remove(&name.to_lowercase());       // the next tick empties the form
+            self.last = format!("updated in {name}");
+            if let Some(page) = self.target(&self.recs[form].text) {
+                return self.go(page, cx);
+            }
+            return cx.notify();
+        }
         if !self.insert(&self.recs[table].text.clone(), &row) {
             self.last = format!("could not save to {}", self.recs[table].text);
             return cx.notify();
@@ -893,8 +961,18 @@ impl Page {
                 let b = match v % 4 { 0 => b.primary(), 2 => b.danger(), 3 => b.ghost(), _ => b };
                 let b = if v >= 4 { b.large() } else { b };
                 let to = r.refr;
+                let editing = self.form_of(i).filter(|&f| self.recs[f].variant == 1 && self.recs[f].refr != 0);
                 let b = match self.target(&r.text) {             // a button named after a page of this app opens it
                     _ if to != 0 => b.on_click(cx.listener(move |this, _, _, cx| this.act(to, cx))),
+                    None if editing.is_some() => {               // a plain button in an editing form lets the row go: the form is blank again
+                        let f = editing.unwrap();
+                        b.on_click(cx.listener(move |this, _, _, cx| {
+                            let name = this.recs[this.recs[f].refr].text.to_lowercase();
+                            this.selected.remove(&name);
+                            this.loaded.remove(&f);
+                            cx.notify();
+                        }))
+                    }
                     Some(page) => b.on_click(cx.listener(move |this, _, _, cx| this.go(page.clone(), cx))),
                     None => b,
                 };
@@ -1142,7 +1220,7 @@ fn main() {
                 })
                 .detach();
                 let (tx, rx) = mpsc::channel();
-                Page { path, pages: vec![], current: "main".into(), recs: vec![], inputs: HashMap::new(), selects: HashMap::new(), checks: HashMap::new(), dates: HashMap::new(), grids: HashMap::new(), selected: HashMap::new(), narrowed: String::new(), db: open_db(),
+                Page { path, pages: vec![], current: "main".into(), recs: vec![], inputs: HashMap::new(), selects: HashMap::new(), checks: HashMap::new(), dates: HashMap::new(), grids: HashMap::new(), selected: HashMap::new(), loaded: HashMap::new(), narrowed: String::new(), db: open_db(),
                        fetched: HashMap::new(), pictures: HashMap::new(), asked: HashMap::new(), flying: HashSet::new(),
                        allowed: HashSet::new(), blocked: HashSet::new(), last: String::new(), changed: Instant::now(), tx, rx }
             })

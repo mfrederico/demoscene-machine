@@ -17,6 +17,10 @@ Then, at the prompt:
     /export out/myapp tailwind                       write the app as a Go web project (ui/export_web.py)
     /pages   /show stock   /drop stock   /quit
 
+The prompt is a line editor: left/right and Home/End move in the line, up/down bring back earlier
+lines (kept in the app folder, `.history`, so they are there next time), Ctrl-R searches them, and
+Tab completes a command or a page name.
+
 Each page is a file of records in the app folder (`stock.records`), next to what was asked for
 (`stock.request`). The model fires the records from its middle layer; the viewer (gui/) draws them
 and runs them. A link whose words are the name of a page opens that page, so pages can be linked
@@ -267,6 +271,25 @@ def main():
         return out
 
     current, script = "main", list(a.say)
+    if not a.say:                                           # arrow keys edit the line, up/down recall earlier ones, Tab completes
+        try:
+            import atexit
+            import readline
+            past = app_dir / ".history"                         # kept with the app, so each app remembers what was asked of it
+            if past.exists():
+                readline.read_history_file(past)
+            readline.set_history_length(1000)
+            atexit.register(lambda: readline.write_history_file(past))
+            words = ["/model ", "/data ", "/wire ", "/sink", "/export ", "/pages", "/show ", "/drop ", "/quit"]
+
+            def complete(text, n):                              # a command, or the name of a page
+                got = [w for w in words + [f"{x}: " for x in pages()] + pages() if w.startswith(text)]
+                return got[n] if n < len(got) else None
+            readline.set_completer_delims(" ")
+            readline.set_completer(complete)
+            readline.parse_and_bind("bind ^I rl_complete" if "libedit" in (readline.__doc__ or "") else "tab: complete")
+        except ImportError:
+            pass
     print(f"app in {app_dir}: {', '.join(pages()) or 'no pages yet'}.  Type  name: what the page should be")
     while True:
         try:

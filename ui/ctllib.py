@@ -26,6 +26,10 @@ depend on how long this page is. A wire may refer to one of them:
                                      still picked there, so the page can show it and act on it
                 form                 another page: it opens once the form's row is stored
 
+A form can also be made the place where a row is changed (variant 1, the U of create, read, update,
+delete): it then holds the row picked in a list of its table, saving writes to that row, and with
+nothing picked it adds a row as before. Its ref is its own table, or another page to open after.
+
 A wire adds no record. The CPU writes it into the component it names, so what comes out is an
 ordinary page that the viewer and the exporters already run. Each wire is checked as it arrives,
 with the same replies as a record: wiring a button to a text field is refused with the reason.
@@ -75,7 +79,7 @@ class Wires:
             if not 1 <= variant <= 3:
                 return al.BAD_VARIANT, None
             new = (kind, p, variant, ref)
-        elif variant:
+        elif variant and not (name == "form" and variant == 1):
             return al.BAD_VARIANT, None
         else:
             new = (kind, p, SEARCH if name == "input" else v, ref)
@@ -83,9 +87,10 @@ class Wires:
             return al.BAD_REF, None
         if ref >= len(self.page):                           # another page of the app
             ok = 0 <= ref - OTHERS < len(self.others) and name in ("rows", "form") and self.page[parent][3]
-            return (al.OK, (kind, p, variant if name == "rows" else v, self.page[parent][3])) if ok else (al.BAD_REF, None)
-        if name == "form":
-            return al.BAD_REF, None
+            return (al.OK, (kind, p, variant if name in ("rows", "form") else v, self.page[parent][3])) if ok else (al.BAD_REF, None)
+        if name == "form":                                  # on its own page: only to edit, and only its own table
+            ok = variant == 1 and ref == self.page[parent][3] and al.NAMES[self.page[ref][0]] == "table"
+            return (al.OK, (kind, p, 1, ref)) if ok else (al.BAD_REF, None)
         if name == "button" and self.page[ref][0] == al.KIND["field"] and self.page[ref][2] == al.CHOICE:
             o = self.option(parent, ref)                    # which choice: the one the label names
             if o is None:
@@ -126,7 +131,10 @@ def told(tree, wires):
     for name, p, v, r in wires:
         if r >= len(tree):
             out.append(f"picking a row of the list opens the page {tree[p][4]}" + (", first three fields shown" if v == 3 else "") if name == "rows"
-                       else f"the form opens the page {tree[p][4]} once its row is stored")
+                       else ("the form holds the picked row for editing, and " if v else "the form ") + f"opens the page {tree[p][4]} once its row is stored")
+            continue
+        if name == "form":
+            out.append("the form holds the picked row: saving changes it (with no row picked, it adds one)")
             continue
         what, to = tree[p][4] or name, tree[tree[p][3] if name == "button" else r]
         if name == "rows":
