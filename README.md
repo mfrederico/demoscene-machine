@@ -1,5 +1,217 @@
 # demoscene-machine
 
+A small language model whose output is taken from a middle layer as numbers, not from the top as
+text. A program on the CPU checks every number it fires and answers back into the same layer.
+
+Two things are built on that:
+
+1. **An app builder** (the first half of this page). You describe a small tool in a chat prompt;
+   the model fires *records* that say what the tool keeps, what is on each page and what each part
+   does; a native viewer and a web exporter run them.
+2. **The demoscene machine** (the second half, where the project started). The model writes RISC-V
+   machine code into a running machine, boots it and draws an intro.
+
+This is an experiment, not a product. Each half says what works and what does not.
+
+# Part one: the app builder
+
+## The model and its layers
+
+The model is Qwen3.5-0.8B. Its weights are frozen; a small adapter (LoRA, rank 32) and three small
+"heads" are what is trained.
+
+```
+ token ids
+     |
+ [ embedding ]            each token becomes a vector of 1,024 numbers
+     |                    (the vocabulary table: 248,320 tokens x 1,024)
+     |  <----------------- read_in: the CPU's last reply, added at the next record's position
+ [ layer 1  ]
+ [ layer 2  ]
+    ...                   24 layers: three "linear attention" layers, then one full
+ [ layer 13 ] ----------> write head: 1,024 numbers -> one record        ---> CPU checks it
+     |  <----------------- read_mid: the CPU's reply, added here
+ [ layer 14 ]
+    ...
+ [ layer 24 ]
+     |
+ [ vocabulary ]           only used for the words that go with a record (a label, a name)
+```
+
+A layer is one round of processing: it mixes information between positions and hands a refined
+vector upward. By the middle of the stack the model has worked out what the request means and has
+not yet started spelling anything out. That is where the record is read.
+
+## A record
+
+One position in the sequence (a newline token) is one record. At that position the write head
+turns the 1,024 numbers into 169 scores, in five groups, and the highest score in each group wins:
+
+| Group | Choices | What it says |
+|---|---|---|
+| fire | 1 | is there a record here at all |
+| kind | 32 | page, card, form, input, table, field, rows, button, ... (`ui/applib.py`) |
+| parent | 64 | the number of the record this one sits inside |
+| variant | 8 | which flavour: a heading's size, a field's type, a list you can pick from |
+| ref | 64 | the record this one is about: a form's table, a control's field |
+
+So a list of the Orders table that rows can be picked from is `rows | parent 9 | variant 2 | ref 1`:
+four small integers, not a line of HTML.
+
+## The CPU's side
+
+The numbers go to a rule checker in plain Python (`ui/applib.py`, and `ui/ctllib.py` for wires).
+It knows what each kind may hold and refer to: is there such a parent, can a card hold this, is
+that field the right type for a checkbox. It answers with one of six codes:
+
+    ok | no such parent | that parent cannot hold this | no such variant |
+    that is not something this can refer to | the field's type does not fit this control
+
+The code, the record it answers and the number the next record will get are packed into a vector
+and added back into the model in two places: at the input of the next record's position
+(`read_in`) and at the middle layer (`read_mid`). A refused record can be corrected on the very
+next position. With one record deliberately damaged on its way to the checker, the models here
+still finish the page nearly as often as with none damaged.
+
+An accepted record becomes one line of the page's file:
+
+    kind <tab> parent <tab> variant <tab> ref <tab> words
+
+The viewer (`gui/`, Rust) and the web exporter (`ui/export_web.py`, a Go project) read those files
+and draw and run them with fixed code. The model never writes code and never touches the data.
+Storing a row, updating it, deleting it and keeping row ids are all on the CPU side.
+
+## Three specialists, one model
+
+The same frozen model with a different adapter and heads for each job, swapped by the chat shell:
+
+| Specialist | Asked with | Fires | Words |
+|---|---|---|---|
+| Data model | `/model customers: name, city. orders: date, total. each order belongs to a customer` | tables, fields, options, links between tables | names |
+| Page | `orders: a page that lists the orders` | a page over those tables: layout, forms, lists, figures | labels |
+| Controller | `/wire orders: clicking an order picks it. The search box searches orders` | wires into a page that is already drawn | none |
+
+## Wiring
+
+The controller does not add records. It is shown the page as it stands, replayed record by record
+as if it had just been fired, then the names of the app's other pages (numbered from 56), and it
+fires one *wire* per component that should do something:
+
+    kind | parent | variant | ref
+    kind      the kind of the component being wired (it must match)
+    parent    the number of that component on the page
+    variant   0, except a list (1 delete button per row, 2 rows can be picked, 3 picked and
+              only three fields shown) and a form (1: it edits the picked row)
+    ref       what it acts on
+
+| Component | ref | What it then does |
+|---|---|---|
+| list | its table | rows can be picked (or deleted per row) |
+| list | another page | picking a row opens that page, with the row still picked there |
+| heading, text | a field | shows that field of the picked row |
+| search box | a table | narrows the lists of that table as you type |
+| dropdown, tick box | a choice / yes-no field | narrows the lists to matching rows |
+| button | a yes/no field | flips it on the picked row |
+| button | a choice field | sets it to the option named in the button's label |
+| button | a table | deletes the picked row |
+| form | another page | that page opens once the form's row is stored |
+| form (variant 1) | its table | create, read, update, delete: see below |
+
+The CPU checks each wire as it checks a record, then writes it into the component it names. What
+comes out is an ordinary page file, so the viewer and the exporter need nothing new.
+
+### Create, read, update, delete
+
+A form of variant 1 does two jobs. With nothing picked it is blank and saving adds a row. When a
+row is picked in a list of its table, the form's controls fill with that row and saving writes to
+that row. A plain button inside the form lets the row go. A delete button and a pickable list
+complete the set. `ui/crudpage.py` writes such a page by hand; `/wire page: if I click on a record
+in the list it loads it for edit` makes the controller do it to a page that has a form and a list.
+
+Every row has a hidden id (`_id`) that is never shown and never given to the model. A CSV file
+gets the column the first time the app writes to it; ids of deleted rows are not given out again;
+the web export keeps the same ids.
+
+### Stopping at the middle
+
+A wire has no words, so nothing above the layer the head reads is needed: the layers above would
+only say "another wire follows", which is true until the head fires END. Wiring therefore runs 13
+of the 24 layers. On 17 wiring requests this gave the same wires as the full depth, 1.7 times
+faster (6.5 s against 3.8 s in total). The page and data-model specialists still run all 24,
+because their labels and names are ordinary text from the top of the model.
+
+## Try it
+
+Requirements: Linux, an NVIDIA GPU with about 2 GB free, a Python 3.12 venv in `.venv` (PyTorch,
+transformers, peft), Rust for the viewer, Go for exported apps.
+
+```
+cd gui && cargo build --release && cd ..
+
+# pages written by hand, no model needed
+.venv/bin/python ui/crudpage.py  && gui/target/release/records-view apps/crud    # add, edit, delete
+.venv/bin/python ui/mailpanel.py && gui/target/release/records-view apps/mail    # list, detail, filters
+
+# the chat shell: a window that fills as the model fires records
+.venv/bin/python ui/chat.py apps/myapp
+```
+
+At the prompt (arrow keys edit and recall lines, Tab completes, history is kept per app):
+
+```
+page1: I need to track members: first name, last name, phone, email, notes
+/wire page1: if I click on a record in the list it loads it for edit
+/export out/myapp tailwind
+```
+
+The trained adapters are not in this repository or published yet; the chat shell expects them in
+`ui/ckpt_chat2` (pages), `ui/ckpt_model2` (data model) and `ui/ckpt_ctl6` (controller).
+
+## How it is trained
+
+Supervised, on generated examples. A generator invents a request together with its right answer
+(`ui/app_gen.py`, `ui/chat_gen.py`, `ui/model_gen.py`, `ui/ctl_gen.py`), and the head is corrected
+toward that answer at every record position. About a third of the examples contain a wrong record
+that the CPU refuses, followed by the right one, so the model learns to use the reply. Nothing is
+labelled by hand and no reward is involved.
+
+```
+.venv/bin/python ui/train_app.py --control 1 --warm ui/ckpt_ctl5 --ckpt ui/ckpt_ctl6 \
+    --steps 1500 --accum 4 --eval-every 250 --eval-n 80
+```
+
+`--control 1` trains the controller, `--schema 1` the data-model specialist; `--accum 4` averages
+four examples into each update. A controller run needs about 2.4 GiB of GPU memory and about 0.4 s
+per example on an RTX 3060 laptop GPU.
+
+Most of the work has been outside the training loop: wire a real page, find the case that goes
+wrong, see that the generated pages rarely showed it, add it to the generator, train again.
+
+## Where it stands
+
+Controller, on 80 generated pages over kinds of table it has not seen (checkpoint `ui/ckpt_ctl6`):
+74 with every wire right, 72 when one wire is damaged on the way to the CPU.
+
+Works:
+- A hand-drawn mail page (11 components to wire) comes out fully wired from "make it all work".
+- "If I click on a record in the list it loads it for edit" turns a model-drawn members page into
+  one that adds, edits and lists, and the result runs in the viewer and as an exported web app.
+- A detail page about a row picked on another page.
+
+Does not work yet:
+- **Wording matters.** The same request in other words can give fewer wires or none. A long
+  request with a sentence per component did worse than "make it all work" on the mail page.
+- **Two cross-page actions on one page** ("clicking an order opens the order page, after saving
+  go to thanks") are sent to the wrong page about as often as the right one.
+- **The page model cannot draw list-and-detail layouts**, and mistypes some fields (an email
+  field came out as a number). Such pages are written by hand and then wired.
+- A button that sets a choice needs the option named in its label and a wired dropdown for that
+  field. There is no "delete, then go back".
+
+These numbers come from tens of pages, not from a benchmark.
+
+# Part two: the demoscene machine
+
 A language model that writes RISC-V machine code straight into a running machine from inside its
 forward pass, and uses it to boot an empty computer and draw a demoscene-style intro on it.
 
@@ -14,7 +226,7 @@ did that crash?) back into the same layer.
 at 5 frames per second; the machine itself runs at 60-70. The first few seconds are the black screen
 at the end of the boot. Recorded with `tools/record_gif.sh`.*
 
-This is an experiment, not a product. See [Status](#status) for what does and does not work.
+See [Status](#status) for what does and does not work in this half.
 
 ## What happens when you run it
 
