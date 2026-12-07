@@ -188,7 +188,7 @@ def example(rng, held=False):
             fm = form(b, 0, t, one, fields, fid)
         if solo and not can:
             continue
-        if len(b.recs) > 60 or len({x[2] if x[0] in ("find", "kill") else x[3] for x in can}) < len(can):
+        if len(b.recs) + len(others) > 60 or len({x[2] if x[0] in ("find", "kill") else x[3] for x in can}) < len(can):
             continue                                         # too long, or two components with the same label
 
         # what is asked for
@@ -263,9 +263,9 @@ def example(rng, held=False):
                     said.append(f_(KILL, L=q(x[2])))
             rng.shuffle(said)
         n = len(b.recs)
-        wires = [("rows", rows, mode, n + others.index(opens) if opens else t)] if mode else []
+        wires = [("rows", rows, mode, al.N_REF - 1 - others.index(opens) if opens else t)] if mode else []
         if then:
-            wires.append(("form", fm, 0, n + others.index(then)))
+            wires.append(("form", fm, 0, al.N_REF - 1 - others.index(then)))
         for x in asked:
             if x[0] == "show":
                 wires.append((x[4], x[1], 0, fid[x[2]["name"]]))
@@ -273,10 +273,8 @@ def example(rng, held=False):
                 wires.append(("input", x[1], 0, t))
             elif x[0] in ("filter", "tick"):
                 wires.append(("select" if x[0] == "filter" else "checkbox", x[1], 0, fid[x[2]["name"]]))
-            elif x[0] == "flip":
+            elif x[0] in ("flip", "put"):                    # which option a button sets is read from its label
                 wires.append(("button", x[1], 0, fid[x[2]["name"]]))
-            elif x[0] == "put":
-                wires.append(("button", x[1], 0, selects[x[2]["name"]][1][x[4]]))
             elif x[0] == "kill":
                 wires.append(("button", x[1], 0, t))
         wires.sort(key=lambda w: w[1])
@@ -326,4 +324,4 @@ if __name__ == "__main__":
     print(f"3000 examples valid; page records min {min(n)} mean {sum(n) / len(n):.1f} max {max(n)}; wires min {min(w)} mean {sum(w) / len(w):.1f} max {max(w)}")
     for _ in range(4):
         req, page, wires, others = example(rng)
-        print("\n" + req + "\n" + gen.listing(page) + (f"other pages, from {len(page)}: {', '.join(others)}\n" if others else "") + "wires: " + "  ".join(f"{a} {b} {c} {d}" for a, b, c, d in wires))
+        print("\n" + req + "\n" + gen.listing(page) + (f"other pages, from 63 down: {', '.join(others)}\n" if others else "") + "wires: " + "  ".join(f"{a} {b} {c} {d}" for a, b, c, d in wires))

@@ -14,11 +14,13 @@ description of what should happen, and fires one wire per component that does so
                 heading, text        a field: shows that field of the picked row
                 input                a table: searches it
                 select, checkbox     a choice / yes-no field: narrows the lists of its table
-                button               a yes/no field (flips it on the picked row), an option of a
-                                     wired select (sets that choice), or a table (deletes the row)
+                button               a yes/no field (flips it on the picked row), a choice field
+                                     (sets it to the option named in the button's label), or a
+                                     table (deletes the row)
 
 Two wires reach another page of the app. The app's other pages are shown to the controller after
-the page's own records, one entry each, and a wire may refer to one of them:
+the page's own records, one entry each, numbered down from the top (63, 62, ...) so that a page's
+number does not depend on how long this page is. A wire may refer to one of them:
 
                 list                 another page: picking a row opens that page, with the row
                                      still picked there, so the page can show it and act on it
@@ -40,12 +42,23 @@ class Wires:
     def __init__(self, tree, others=()):
         self.page = [(al.KIND[n], int(p), int(v), int(r)) for n, p, v, r, _ in tree]
         self.text = [t for *_, t in tree]
-        self.others = list(others)[:al.N_REF - 1 - len(self.page)]     # the app's other pages, as far as a wire can reach
+        self.others = list(others)[:max(0, min(8, al.N_REF - len(self.page)))]   # the app's other pages, as far as a wire can reach
         self.wires, self.rejected = [], 0
 
     def shown(self):
-        """What the controller is shown: the page, then one entry for each other page of the app."""
-        return self.tree() + [("link", 0, 0, 0, name) for name in self.others]
+        """What the controller is shown: [(number, record)], the page and then one entry for each other
+        page of the app, those numbered down from the top."""
+        return list(enumerate(self.tree())) + [(al.N_REF - 1 - j, ("link", 0, 0, 0, name)) for j, name in enumerate(self.others)]
+
+    def option(self, button, field):
+        """The option a button sets: the one of a wired select of this choice field that its label names."""
+        label, best = self.text[button].lower(), None
+        for i, (k, p, _, _) in enumerate(self.page[:button]):
+            if al.NAMES[k] == "option" and self.page[p][3] == field and al.NAMES[self.page[p][0]] == "select" and al.form_of(self.page, self.page[p][1]) is None:
+                o = self.text[i].lower()
+                if o and o in label and (best is None or len(o) > len(self.text[best])):
+                    best = i
+        return best
 
     def check(self, kind, parent, variant, ref):
         """-> (reply, the component as it would be after this wire)"""
@@ -68,10 +81,15 @@ class Wires:
         if not ref:
             return al.BAD_REF, None
         if ref >= len(self.page):                           # another page of the app
-            ok = ref < len(self.page) + len(self.others) and name in ("rows", "form") and self.page[parent][3]
+            ok = al.N_REF - 1 - ref < len(self.others) and name in ("rows", "form") and self.page[parent][3]
             return (al.OK, (kind, p, variant if name == "rows" else v, self.page[parent][3])) if ok else (al.BAD_REF, None)
         if name == "form":
             return al.BAD_REF, None
+        if name == "button" and self.page[ref][0] == al.KIND["field"] and self.page[ref][2] == al.CHOICE:
+            o = self.option(parent, ref)                    # which choice: the one the label names
+            if o is None:
+                return al.BAD_REF, None
+            new = (kind, p, v, o)
         return al.validate(self.page[:parent], *new), new
 
     def add(self, kind, parent, variant, ref):
@@ -79,7 +97,7 @@ class Wires:
         if reply == al.OK:
             self.page[parent] = new
             if al.NAMES[kind] in ("rows", "form"):          # the words of a list or a form are the page it opens
-                self.text[parent] = self.others[ref - len(self.page)] if ref >= len(self.page) else ""
+                self.text[parent] = self.others[al.N_REF - 1 - ref] if ref >= len(self.page) else ""
             self.wires.append((kind, parent, variant, ref))
         else:
             self.rejected += 1
@@ -109,7 +127,7 @@ def told(tree, wires):
             out.append(f"picking a row of the list opens the page {tree[p][4]}" + (", first three fields shown" if v == 3 else "") if name == "rows"
                        else f"the form opens the page {tree[p][4]} once its row is stored")
             continue
-        what, to = tree[p][4] or name, tree[r]
+        what, to = tree[p][4] or name, tree[tree[p][3] if name == "button" else r]
         if name == "rows":
             out.append(f"the list of {to[4]}: " + ["", "a delete button on every row", "rows can be picked", "rows can be picked, first three fields shown"][v])
         elif name in ("heading", "text"):

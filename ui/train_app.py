@@ -136,12 +136,12 @@ class Data:
 
     def replay(self, ids, page, mid, inp):
         """Put a page that already exists into the sequence, as if its records had just been fired and
-        accepted. Nothing is learned at these positions. -> the reply to its last record"""
-        prev = feat(al.OK, 0)
-        for k, (name, p, v, r, text) in enumerate(page):
+        accepted. page = [(number, record)]. Nothing is learned at these positions. -> the reply to its last record"""
+        prev = feat(al.OK, page[0][0])
+        for k, (_, (name, p, v, r, text)) in enumerate(page):
             ids.append(self.nl)
-            inp.append((len(ids) - 1, prev))
-            prev = feat(al.OK, k + 1, (al.KIND[name], int(p), int(v), int(r)))
+            inp.append((len(ids) - 1, prev))                 # says the number this record has
+            prev = feat(al.OK, page[k + 1][0] if k + 1 < len(page) else 0, (al.KIND[name], int(p), int(v), int(r)))
             mid.append((len(ids) - 1, prev))
             ids.extend(self.enc(text) if text else [])
         return prev
@@ -367,7 +367,7 @@ def main():
             import ctl_gen
             rng, r, by = random.Random(13), dict(exact=0, fixed=0), {}
             what = lambda page, w: (w[0] + ":open" if w[3] >= len(page) else w[0] if w[0] != "button" else
-                                    "button:" + ("delete" if page[w[3]][0] == "table" else "set" if page[w[3]][0] == "option" else "flip"))
+                                    "button:" + ("delete" if page[w[3]][0] == "table" else "set" if page[w[3]][2] == al.CHOICE else "flip"))
             for i in range(n):
                 req, page, wires, others = ctl_gen.example(rng, held=True)
                 app, _, ended = generate(model, emb, heads, hook, data, req, device, page=page, others=others)
