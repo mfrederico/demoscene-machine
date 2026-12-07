@@ -473,7 +473,7 @@ impl Page {
         match field {
             None => {
                 self.delete(&name, id);
-                self.selected.remove(&name.to_lowercase());
+                self.let_go(&name, cx);
             }
             Some(f) => {
                 let key = self.recs[f].text.clone();
@@ -758,6 +758,17 @@ impl Page {
         None
     }
 
+    /// The picked row of a table is let go: nothing is picked, and its lists no longer mark a row.
+    fn let_go(&mut self, table: &str, cx: &mut Context<Self>) {
+        let name = table.to_lowercase();
+        self.selected.remove(&name);
+        for g in self.grids.values().cloned().collect::<Vec<_>>() {
+            if g.read(cx).delegate().table.to_lowercase() == name {
+                g.update(cx, |g, cx| g.clear_selection(cx));
+            }
+        }
+    }
+
     /// An editing form (variant 1) holds the row picked in a list of its table, and is blank when none
     /// is picked. Whenever the pick changes its controls are filled again.
     fn fill(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -868,7 +879,7 @@ impl Page {
         let name = self.recs[table].text.clone();
         if let (1, Some(&id)) = (self.recs[form].variant, self.selected.get(&name.to_lowercase())) {
             row.iter().for_each(|(f, v)| self.set(&name, id, f, v));
-            self.selected.remove(&name.to_lowercase());       // the next tick empties the form
+            self.let_go(&name, cx);                           // the next tick empties the form
             self.last = format!("updated in {name}");
             if let Some(page) = self.target(&self.recs[form].text) {
                 return self.go(page, cx);
@@ -967,8 +978,8 @@ impl Page {
                     None if editing.is_some() => {               // a plain button in an editing form lets the row go: the form is blank again
                         let f = editing.unwrap();
                         b.on_click(cx.listener(move |this, _, _, cx| {
-                            let name = this.recs[this.recs[f].refr].text.to_lowercase();
-                            this.selected.remove(&name);
+                            let name = this.recs[this.recs[f].refr].text.clone();
+                            this.let_go(&name, cx);
                             this.loaded.remove(&f);
                             cx.notify();
                         }))
