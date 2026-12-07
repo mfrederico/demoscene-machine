@@ -122,8 +122,9 @@ def corrupt(rng, recs, k):
 
 
 class Data:
-    def __init__(self, tok, p_natural=0.0, p_chat=0.0, p_schema=0.0, p_control=0.0):
+    def __init__(self, tok, p_natural=0.0, p_chat=0.0, p_schema=0.0, p_control=0.0, recheck=True):
         self.tok, self.p_natural, self.p_chat, self.p_schema, self.p_control = tok, p_natural, p_chat, p_schema, p_control
+        self.recheck = recheck                                # the controller's END is answered (ui/ctllib.py)
         self.end = tok.convert_tokens_to_ids("<|im_end|>")
         (self.nl,) = tok("\n", add_special_tokens=False)["input_ids"]
 
@@ -164,16 +165,52 @@ class Data:
             prev = feat(reply, state.at() + (reply == al.OK), rec)
             mid.append((len(ids) - 1, prev))
 
-        for k, (name, p, v, r) in enumerate(wires):
+        def fire(k):
+            name, p, v, r = wires[k]
             if k in bugs:
                 bad, reply = ctl_gen.corrupt(rng, state, (name, p, v, r))
                 if bad:
                     emit(bad, reply, False)
             emit((al.KIND[name], p, v, r), al.OK, True)
             state.add(al.KIND[name], p, v, r)
-        ids.append(self.nl)
-        inp.append((len(ids) - 1, prev))
-        tgt[len(ids) - 1] = (al.END, 0, 0, 0)
+
+        # Some wires are held back, as if forgotten: the CPU's answer to END brings them out. Only wires
+        # whose component the CPU would ask about can be held back, so every wire is still fired.
+        late = {k for k in range(len(wires)) if rng.random() < 0.3} if self.recheck and rng.random() < 0.5 else set()
+        for _ in range(6):
+            sim = cl.Wires(page, others)
+            for k, (name, p, v, r) in enumerate(wires):
+                if k not in late:
+                    sim.add(al.KIND[name], p, v, r)
+            reached = set()
+            while (c := sim.ask()) is not None:
+                k = next((k for k in late if wires[k][1] == c), None)
+                if k is not None:
+                    reached.add(k)
+                    sim.add(al.KIND[wires[k][0]], *wires[k][1:])
+            if reached == late:
+                break
+            late = reached
+        else:
+            late = set()
+        for k in range(len(wires)):
+            if k not in late:
+                fire(k)
+        sure = not late                                      # an END that comes while wires are held back is not one to learn
+        while True:
+            c = state.ask() if self.recheck else None
+            ids.append(self.nl)
+            inp.append((len(ids) - 1, prev))
+            tgt[len(ids) - 1] = (al.END, 0, 0, 0) if sure else None
+            sure = True
+            if c is None:
+                break
+            prev = feat(cl.NOT_DONE, state.at(), (al.END, c, 0, 0))     # "that one still does nothing"
+            mid.append((len(ids) - 1, prev))
+            k = next((k for k in late if wires[k][1] == c), None)
+            if k is not None:                                # it was meant to do something: wire it
+                late.discard(k)
+                fire(k)
         ids.append(self.end)
         lab = [-100] * start + [self.nl] * (len(ids) - 1 - start) + [self.end]   # a wire has no words: after each comes the next
         lab[start] = -100                                    # the first wire position is given, not predicted
@@ -262,7 +299,7 @@ class Shallow:
         self.at.layers = self.full
 
 
-def generate(model, emb, heads, hook, data, req, device, max_pos=600, fault=None, app=None, trace=None, page=None, others=(), shallow=None):
+def generate(model, emb, heads, hook, data, req, device, max_pos=600, fault=None, app=None, trace=None, page=None, others=(), shallow=None, recheck=False):
     """Free-running. The CPU (al.App) receives every record the head fires and answers it.
     fault=k: the first time record k arrives, damage it on the way.  -> app, positions used, ended properly
     page: records that are already there. They are replayed first (then the names of the app's other
@@ -273,7 +310,7 @@ def generate(model, emb, heads, hook, data, req, device, max_pos=600, fault=None
     if shallow is True:
         assert page, "only wires have no words"
         with Shallow(model):
-            return generate(model, emb, heads, hook, data, req, device, min(max_pos, len(page) + 12), fault, app, trace, page, others, shallow="inner")
+            return generate(model, emb, heads, hook, data, req, device, min(max_pos, 2 * len(page) + 16), fault, app, trace, page, others, shallow="inner", recheck=recheck)
     app = app or (cl.Wires(page, others) if page else al.App())
     st = dict(prev=feat(al.OK, 0), ended=False, open=False, hit=False, bad=0, stop=False, rec=False)
 
@@ -282,8 +319,15 @@ def generate(model, emb, heads, hook, data, req, device, max_pos=600, fault=None
             return None
         rec = decode(lg)
         if rec[0] == al.END:
-            st["ended"] = True
-            return None
+            c = app.ask() if recheck and hasattr(app, "ask") else None
+            if c is None:
+                st["ended"] = True
+                return None
+            if trace is not None:                            # the CPU does not take END yet: a component still does nothing
+                trace.append((app.at(), (al.END, c, 0, 0), f"not done: {app.tree()[c][0]} {app.tree()[c][4]!r} (record {c}) still does nothing"))
+            st["open"], st["bad"] = False, 0
+            st["prev"] = feat(cl.NOT_DONE, app.at(), (al.END, c, 0, 0))
+            return st["prev"]
         sent = rec
         if fault is not None and app.at() == fault and not st["hit"]:
             st["hit"], sent = True, (rec[0], al.N_PARENT - 1, rec[2], rec[3])
@@ -347,6 +391,7 @@ def main():
     ap.add_argument("--chat", type=float, default=0.0, help="share of non-page examples from ui/chat_gen.py (menus, turns, pages over existing data)")
     ap.add_argument("--schema", type=float, default=0.0, help="share of examples that are data models (ui/model_gen.py); 1 trains the data-model specialist")
     ap.add_argument("--control", type=float, default=0.0, help="share of examples that wire up an existing page (ui/ctl_gen.py); 1 trains the controller specialist")
+    ap.add_argument("--no-recheck", action="store_true", help="controller: END is final, the CPU does not answer it (checkpoints before ui/ckpt_ctl8)")
     ap.add_argument("--accum", type=int, default=1, help="examples averaged into each update (steadier than one at a time, same memory)")
     ap.add_argument("--seed", type=int, default=0)
     args = ap.parse_args()
@@ -379,7 +424,7 @@ def main():
     layers = _decoder_layers(base)
     layers[len(layers) // 2].register_forward_hook(hook)
     emb = model.get_input_embeddings()
-    data = Data(tok, args.natural, args.chat, args.schema, args.control)
+    data = Data(tok, args.natural, args.chat, args.schema, args.control, recheck=not args.no_recheck)
 
     @torch.no_grad()
     def evaluate(tag, n=args.eval_n):
@@ -388,23 +433,27 @@ def main():
             # the controller specialist, on pages over kinds of table it never trained on. `exact` is every wire
             # right and nothing else wired; the per-behaviour counts say which wires go wrong.
             import ctl_gen
-            rng, r, by = random.Random(13), dict(exact=0, fixed=0), {}
+            rng, r, by = random.Random(13), dict(exact=0, fixed=0, idle=0, extra=0), {}
             what = lambda page, w: ("form:edit" + ("+open" if w[3] >= len(page) else "") if w[0] == "form" and w[2] else w[0] + ":open" if w[3] >= len(page) else w[0] if w[0] != "button" else
                                     "button:" + ("delete" if page[w[3]][0] == "table" else "set" if page[w[3]][2] == al.CHOICE else "flip"))
             for i in range(n):
                 req, page, wires, others = ctl_gen.example(rng, held=True)
-                app, _, ended = generate(model, emb, heads, hook, data, req, device, page=page, others=others)
-                got = app.fired()
+                app, _, ended = generate(model, emb, heads, hook, data, req, device, page=page, others=others, recheck=data.recheck)
+                got = sorted(app.fired(), key=lambda w: w[1])   # held-back wires come after the rest: the order is not what is judged
                 r["exact"] += ended and got == wires
+                left = cl.Wires(app.tree(), others).idle()
+                r["idle"] += sum(w[1] in left for w in wires)    # components that should do something and still do nothing
+                r["extra"] += sum(g[1] not in [w[1] for w in wires] for g in got)
                 for w in wires:
                     c = by.setdefault(what(page, w), [0, 0])
                     c[0] += w in got
                     c[1] += 1
-                app2, _, e2 = generate(model, emb, heads, hook, data, req, device, page=page, others=others, fault=i % len(wires))
-                r["fixed"] += e2 and app2.fired() == wires
+                app2, _, e2 = generate(model, emb, heads, hook, data, req, device, page=page, others=others, fault=i % len(wires), recheck=data.recheck)
+                r["fixed"] += e2 and sorted(app2.fired(), key=lambda w: w[1]) == wires
             m = dict(exact=r["exact"] / n, fault_fixed=r["fixed"] / n, **{"wire_" + k: v[0] / v[1] for k, v in by.items()})
             print(f"[eval {tag}] wiring pages over unseen kinds of table: every wire right {r['exact']}/{n}; one wire damaged in transit: still right {r['fixed']}/{n}\n"
-                  "   wires right, by what they wire: " + ", ".join(f"{k} {v[0]}/{v[1]}" for k, v in sorted(by.items())), flush=True)
+                  "   wires right, by what they wire: " + ", ".join(f"{k} {v[0]}/{v[1]}" for k, v in sorted(by.items()))
+                  + f"\n   left doing nothing though asked for: {r['idle']}; wired though not asked for: {r['extra']}" + ("" if data.recheck else "   (END not rechecked)"), flush=True)
             model.train()
             return m
         if args.schema >= 1:
@@ -562,6 +611,8 @@ def main():
                 shutil.rmtree(ck / "lora", ignore_errors=True)
                 shutil.copytree(last / "lora", ck / "lora")
                 shutil.copy(last / "heads.pt", ck / "heads.pt")
+                if args.control >= 1 and data.recheck:
+                    (ck / "recheck").write_text("END is answered: the CPU says which component still does nothing\n")
                 (ck / "metrics.json").write_text(json.dumps(dict(step=s + 1, **m), indent=2))
                 print(f"   kept as the best so far ({ck})", flush=True)
 

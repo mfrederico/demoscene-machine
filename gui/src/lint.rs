@@ -208,6 +208,10 @@ pub fn lint(dir: &str, only: Option<&str>) -> Vec<Finding> {
                     }
                 },
                 "heading" | "text" => {
+                    let field = |c: usize| r[c].kind == "field" && r[r[c].parent].kind == "table" && r[c].text.trim().eq_ignore_ascii_case(x.text.trim());
+                    if to == 0 && form.is_none() && !x.text.trim().is_empty() && (1..r.len()).any(field) {
+                        say(i, false, format!("{}: is labelled like the field \"{}\" but shows nothing: it is not bound to the picked row", label(i), x.text.trim()));
+                    }
                     if to != 0 {
                         match table_of(r, to) {
                             Some(t) if r[r[to].parent].kind == "table" && !picked(&t) => say(i, false, format!(

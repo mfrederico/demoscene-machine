@@ -191,7 +191,7 @@ def main():
             if runs and runs[-1].get("t0") == self.t0:
                 runs.pop()
             runs.append(dict(self.head, t0=self.t0, end=self.end,
-                             events=[dict(n=n, rec=[al.NAMES[r[0]] if r[0] < len(al.NAMES) else "?", *r[1:]], reply=reply) for n, r, reply in self]))
+                             events=[dict(n=n, rec=[al.NAMES[r[0]] if r[0] < len(al.NAMES) else "END", *r[1:]], reply=reply) for n, r, reply in self]))
             tmp = f.with_suffix(".tmp")
             tmp.write_text(json.dumps(runs))
             tmp.replace(f)
@@ -243,7 +243,8 @@ def main():
         hook.heads = spec[name]
         tr = Trace("wire" if page else "model", name, text)
         try:
-            got = ta.generate(model, emb, spec[name], hook, data, text, "cuda", page=page, others=others, trace=tr)
+            got = ta.generate(model, emb, spec[name], hook, data, text, "cuda", page=page, others=others, trace=tr,
+                              recheck=bool(page) and (pathlib.Path(ck) / "recheck").exists())   # a controller trained to have its END answered
             tr.done(got[0], got[2], got[1], time.time() - tr.t0)
             return got
         finally:

@@ -63,7 +63,7 @@ PAGE = r"""<!doctype html><meta charset="utf-8"><title>records trace</title>
   .row.bad span:not(.n) { text-decoration:line-through; color:var(--bad) } .row .w { color:var(--mute); overflow:hidden; text-overflow:ellipsis }
   .rep { padding:1px 14px; height:21px; white-space:nowrap; display:flex; gap:10px } .rep .n { color:var(--mute); width:3.5ch; text-align:right }
   .rep.ok { color:var(--ok) } .rep.bad { color:var(--bad); font-weight:600 }
-  .rep.head { color:var(--mute) }
+  .rep.head { color:var(--mute) } .rep.end, .row.end { color:#92400e }
   pre { margin:0; padding:8px 14px; font:inherit; white-space:pre-wrap }
   .k { color:#1d4ed8 } .t { color:#9a3412 } .r { color:#6d28d9 } .c { color:var(--mute) }
   .final { margin:10px 14px; padding:8px 10px; border:1px solid var(--line); border-radius:6px }
@@ -103,9 +103,9 @@ function draw() {
   $('req').textContent = `${what}: ${r.request}`;
   const words = {}; if (r.end && r.what !== 'wire') r.end.tree.forEach((x, i) => words[i] = x[4]);
   $('rec').innerHTML = '<div class="row head"><span class="n">#</span><span>kind</span><span class="num">par</span><span class="num">var</span><span class="num">ref</span><span>words</span></div>' +
-    r.events.map(e => `<div class="row ${e.reply === 'ok' ? '' : 'bad'}"><span class="n">${e.n}</span><span>${esc(e.rec[0])}</span><span class="num">${e.rec[1]}</span><span class="num">${e.rec[2]}</span><span class="num">${e.rec[3]}</span><span class="w">${e.reply === 'ok' && words[e.n] ? esc(words[e.n]) : ''}</span></div>`).join('');
+    r.events.map(e => `<div class="row ${e.reply === 'ok' ? '' : e.rec[0] === 'END' ? 'end' : 'bad'}"><span class="n">${e.n}</span><span>${esc(e.rec[0])}</span><span class="num">${e.rec[1]}</span><span class="num">${e.rec[2]}</span><span class="num">${e.rec[3]}</span><span class="w">${e.reply === 'ok' && words[e.n] ? esc(words[e.n]) : ''}</span></div>`).join('');
   $('rep').innerHTML = '<div class="rep head"><span class="n">#</span><span>reply</span></div>' +
-    r.events.map(e => `<div class="rep ${e.reply === 'ok' ? 'ok' : 'bad'}"><span class="n">${e.n}</span><span>${esc(e.reply)}</span></div>`).join('');
+    r.events.map(e => `<div class="rep ${e.reply === 'ok' ? 'ok' : e.rec[0] === 'END' ? 'end' : 'bad'}"><span class="n">${e.n}</span><span>${esc(e.reply)}</span></div>`).join('');
   const bad = r.events.filter(e => e.reply !== 'ok').length;
   if (!r.end) {
     $('fin').innerHTML = '<div class="final run">running &hellip;</div>'; $('out').innerHTML = '<span class="c">(still firing)</span>';

@@ -30,6 +30,11 @@ A form can also be made the place where a row is changed (variant 1, the U of cr
 delete): it then holds the row picked in a list of its table, saving writes to that row, and with
 nothing picked it adds a row as before. Its ref is its own table, or another page to open after.
 
+When the controller says it is done (END), the CPU looks at the page as the viewer's linter would
+(gui/src/lint.rs) and, if a component would still do nothing, says so: the reply to END is NOT_DONE
+with the number of that component. The controller then wires it, or says END again to leave it as
+it is (a Print button nobody asked about). Each such component is asked about once.
+
 A wire adds no record. The CPU writes it into the component it names, so what comes out is an
 ordinary page that the viewer and the exporters already run. Each wire is checked as it arrives,
 with the same replies as a record: wiring a button to a text field is refused with the reason.
@@ -39,6 +44,7 @@ import applib as al
 WIRED = ("rows", "heading", "text", "input", "select", "checkbox", "button", "form")
 SEARCH = 4                                                  # the input variant that searches
 OTHERS = al.N_REF - 8                                       # the number of the first of the app's other pages
+NOT_DONE = al.BAD_PARENT                                    # the reply to END while a component still does nothing (echoed as END, parent = that component)
 
 
 class Wires:
@@ -48,7 +54,7 @@ class Wires:
         self.page = [(al.KIND[n], int(p), int(v), int(r)) for n, p, v, r, _ in tree]
         self.text = [t for *_, t in tree]
         self.others = list(others)[:al.N_REF - OTHERS] if len(self.page) <= OTHERS else []   # the app's other pages, as far as a wire can reach
-        self.wires, self.rejected = [], 0
+        self.wires, self.rejected, self.asked = [], 0, set()
 
     def shown(self):
         """What the controller is shown: [(number, record)], the page and then one entry for each other
@@ -97,6 +103,48 @@ class Wires:
                 return al.BAD_REF, None
             new = (kind, p, v, o)
         return al.validate(self.page[:parent], *new), new
+
+    def idle(self):
+        """The components that would do nothing as the page stands, in page order: what the viewer's
+        linter warns about, plus a heading or text labelled with a field's name that shows nothing."""
+        pg, N, out = self.page, al.NAMES, []
+        fields = {self.text[i].strip().lower() for i, (k, p, _, _) in enumerate(pg) if N[k] == "field" and N[pg[p][0]] == "table"}
+        named = {"".join(c for c in o.lower() if c.isalnum()) for o in self.others}
+        uses = set()                                        # tables whose picked row something here shows, edits or acts on
+        for k, p, v, r in pg:
+            n = N[k]
+            if not r or r >= len(pg):
+                continue
+            if n in ("heading", "text") and N[pg[r][0]] == "field":
+                uses.add(pg[r][1])
+            elif n == "button":
+                t = r if N[pg[r][0]] == "table" else pg[r][1] if N[pg[r][0]] == "field" else pg[pg[pg[r][1]][3]][1] if N[pg[r][0]] == "option" else None
+                uses.add(t)
+            elif n == "form" and v == 1:
+                uses.add(r)
+        for i, (k, p, v, r) in enumerate(pg):
+            n, f = N[k], al.form_of(pg, p) if i else None
+            if n == "button":
+                editing = f is not None and pg[f][2] == 1 and pg[f][3]
+                if not r and not editing and "".join(c for c in self.text[i].lower() if c.isalnum()) not in named:
+                    out.append(i)
+            elif n in ("input", "select", "checkbox"):
+                if not r and f is None:
+                    out.append(i)
+            elif n in ("heading", "text"):
+                if not r and self.text[i].strip().lower() in fields:
+                    out.append(i)
+            elif n == "rows":
+                if v < 2 and r in uses and not self.text[i]:
+                    out.append(i)                           # something is about the picked row, and no row can be picked
+        return out
+
+    def ask(self):
+        """END arrived. -> the next component that still does nothing and has not been asked about, or None: done."""
+        k = next((i for i in self.idle() if i not in self.asked), None)
+        if k is not None:
+            self.asked.add(k)
+        return k
 
     def add(self, kind, parent, variant, ref):
         reply, new = self.check(kind, parent, variant, ref)
