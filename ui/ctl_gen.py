@@ -84,6 +84,11 @@ def table(rng, held):
         fields = list(got.values())[:rng.randint(3, 6)]
     else:
         fields = rng.sample(d["fields"], rng.randint(min(3, len(d["fields"])), min(6, len(d["fields"]))))
+    for ty in ("choice", "yes/no"):                          # most pages have something to filter by and to set
+        if not any(x["type"] == ty for x in fields) and rng.random() < 0.5:
+            x = rng.choice([x for e in ds for x in e["fields"] if x["type"] == ty])
+            if x["name"].lower() not in [y["name"].lower() for y in fields]:
+                fields[rng.randrange(len(fields))] = x
     return d["table"], d["one"], fields
 
 
@@ -165,10 +170,10 @@ def example(rng, held=False):
             for x in [x for x in fields if x["type"] == "yes/no"][:2]:
                 if rng.random() < 0.6:
                     todo.append(("flip", x, rng.choice(TOGGLE[:3] if vague else TOGGLE).format(F=x["name"], f=x["name"].lower())))
-            if selects and rng.random() < 0.65:
+            if selects and rng.random() < 0.85:
                 f = rng.choice(list(selects))
                 x = next(x for x in fields if x["name"] == f)
-                for o in rng.sample(x["options"], rng.choice([1, 1, 2])):
+                for o in rng.sample(x["options"], rng.choice([1, 1, 2, 2, min(3, len(x["options"]))])):
                     todo.append(("put", x, rng.choice(SET).format(O=o, o=o.lower()), o))
             if rng.random() < 0.5:
                 todo.append(("kill", rng.choice(DELETE).format(o=one)))
