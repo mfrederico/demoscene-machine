@@ -164,6 +164,11 @@ page1: I need to track members: first name, last name, phone, email, notes
 /export out/myapp tailwind
 ```
 
+To watch it work, run `.venv/bin/python ui/trace_view.py apps/myapp` beside the chat and open
+http://localhost:8765. The chat is where you ask; the page shows the raw records as they are fired
+from the middle layer, what they amount to (the page as a tree, or the wires in words), the CPU's
+reply to each record on the same line, and a last pass that says whether a valid page came out.
+
 The trained adapters are not in this repository or published yet; the chat shell expects them in
 `ui/ckpt_chat2` (pages), `ui/ckpt_model2` (data model) and `ui/ckpt_ctl6` (controller).
 

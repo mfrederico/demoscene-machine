@@ -17,6 +17,10 @@ Then, at the prompt:
     /export out/myapp tailwind                       write the app as a Go web project (ui/export_web.py)
     /pages   /show stock   /drop stock   /quit
 
+To watch what the model fires and what the CPU answers, run `ui/trace_view.py apps/myapp` beside
+the shell and open the address it prints: the raw records, what they amount to, each reply, and a
+last pass that says whether a valid page came out.
+
 The prompt is a line editor: left/right and Home/End move in the line, up/down bring back earlier
 lines (kept in the app folder, `.history`, so they are there next time), Ctrl-R searches them, and
 Tab completes a command or a page name.
@@ -44,6 +48,7 @@ What a refinement is today: the page's requests are joined and the page is built
 scratch. The model is not yet trained to edit records that are already there.
 """
 import argparse
+import json
 import pathlib
 import re
 import subprocess
@@ -107,6 +112,7 @@ def main():
     def build(name, request):
         out = app_dir / f"{name}.records"
         (app_dir / f"{name}.view").unlink(missing_ok=True)     # the page is drawn again: what was wired is gone
+        tr = Trace("page", name, request)
 
         class Live(al.App):                                # the window fills in as the records arrive
             def flush(self):
@@ -120,8 +126,9 @@ def main():
                 super().say(piece); self.flush()
         out.write_text("")
         t0 = time.time()
-        app, used, ended = ta.generate(model, emb, heads, hook, data, request, "cuda", app=Live())
+        app, used, ended = ta.generate(model, emb, heads, hook, data, request, "cuda", app=Live(), trace=tr)
         tree = app.tree()
+        tr.done(app, ended, used, time.time() - t0)
         kinds = [x[0] for x in tree]
         print(f"  {name}: {len(tree)} records in {used} positions, {time.time() - t0:.1f}s"
               + (f", {app.rejected} rejected and resent" if app.rejected else "") + ("" if ended else "  (did not finish)"))
@@ -164,6 +171,44 @@ def main():
 
     spec = {}
 
+    class Trace(list):
+        """What the model fired and what the CPU answered, written to .trace.json as it happens
+        (ui/trace_view.py shows it: the raw records, the result, and each reply)."""
+
+        def __init__(self, what, name, request):
+            super().__init__()
+            self.head, self.end, self.t0 = dict(what=what, name=name, request=request), None, time.time()
+            self.write()
+
+        def write(self):
+            f = app_dir / ".trace.json"
+            try:
+                runs = json.loads(f.read_text())[-29:] if f.exists() else []
+            except ValueError:
+                runs = []
+            if runs and runs[-1].get("t0") == self.t0:
+                runs.pop()
+            runs.append(dict(self.head, t0=self.t0, end=self.end,
+                             events=[dict(n=n, rec=[al.NAMES[r[0]] if r[0] < len(al.NAMES) else "?", *r[1:]], reply=reply) for n, r, reply in self]))
+            tmp = f.with_suffix(".tmp")
+            tmp.write_text(json.dumps(runs))
+            tmp.replace(f)
+
+        def append(self, x):
+            super().append(x)
+            self.write()
+
+        def done(self, app, ended, used, secs):
+            tree = app.tree()
+            try:                                               # the last pass: is what came out a valid page
+                gen.check(tree) if tree and self.head["what"] != "model" else None
+                ok, why = True, ""
+            except Exception as e:  # noqa: BLE001
+                ok, why = False, str(e)[:300] or type(e).__name__
+            self.end = dict(ended=bool(ended), positions=used, secs=round(secs, 2), valid=ok, why=why, rejected=app.rejected,
+                            tree=[list(x) for x in tree], told=cl.told(tree, app.fired()) if isinstance(app, cl.Wires) else [])
+            self.write()
+
     def specialist(name, ck, text, page=None, others=()):
         """Run one request through a specialist: the same model with another adapter and other heads."""
         ck = pathlib.Path(ck)
@@ -176,8 +221,11 @@ def main():
             spec[name].load_state_dict(torch.load(ck / "heads.pt", map_location="cuda"))
         model.set_adapter(name)
         hook.heads = spec[name]
+        tr = Trace("wire" if page else "model", name, text)
         try:
-            return ta.generate(model, emb, spec[name], hook, data, text, "cuda", page=page, others=others)
+            got = ta.generate(model, emb, spec[name], hook, data, text, "cuda", page=page, others=others, trace=tr)
+            tr.done(got[0], got[2], got[1], time.time() - tr.t0)
+            return got
         finally:
             model.set_adapter("default")
             hook.heads = heads
