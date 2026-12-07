@@ -218,6 +218,7 @@ def main():
                 return []
             got = subprocess.run([str(exe), "--lint", str(app_dir), page], capture_output=True, text=True)
             self.end["lint"] = [l.split(": ", 2) for l in got.stdout.splitlines()]      # [where, error|warning, what]
+            self.head["page"] = page                           # the page this run drew or wired
             self.write()
             return self.end["lint"]
 

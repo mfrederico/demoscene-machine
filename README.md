@@ -168,6 +168,8 @@ To watch it work, run `.venv/bin/python ui/trace_view.py apps/myapp` beside the 
 http://localhost:8765. The chat is where you ask; the page shows the raw records as they are fired
 from the middle layer, what they amount to (the page as a tree, or the wires in words), the CPU's
 reply to each record on the same line, and a last pass that says whether a valid page came out.
+A RUN button at the top lights up when the model finished, the page is valid and the linter found
+no error; it opens that page in the viewer.
 
 The viewer is also a linter: `gui/target/release/records-view --lint apps/myapp` reads the records
 the way the viewer runs them and reports what would do nothing, one finding per line

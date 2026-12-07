@@ -1282,7 +1282,7 @@ fn main() {
                 })
                 .detach();
                 let (tx, rx) = mpsc::channel();
-                Page { path, pages: vec![], current: "main".into(), recs: vec![], inputs: HashMap::new(), selects: HashMap::new(), checks: HashMap::new(), dates: HashMap::new(), grids: HashMap::new(), selected: HashMap::new(), loaded: HashMap::new(), narrowed: String::new(), db: open_db(),
+                Page { path, pages: vec![], current: std::env::args().nth(2).unwrap_or_else(|| "main".into()), recs: vec![], inputs: HashMap::new(), selects: HashMap::new(), checks: HashMap::new(), dates: HashMap::new(), grids: HashMap::new(), selected: HashMap::new(), loaded: HashMap::new(), narrowed: String::new(), db: open_db(),
                        fetched: HashMap::new(), pictures: HashMap::new(), asked: HashMap::new(), flying: HashSet::new(),
                        allowed: HashSet::new(), blocked: HashSet::new(), last: String::new(), changed: Instant::now(), tx, rx }
             })
