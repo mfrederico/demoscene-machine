@@ -3,15 +3,18 @@
 A small language model whose output is taken from a middle layer as numbers, not from the top as
 text. A program on the CPU checks every number it fires and answers back into the same layer.
 
-Two things are built on that:
+Three things are built on that:
 
-1. **An app builder** (the first half of this page). You describe a small tool in a chat prompt;
+1. **An app builder** (the first part of this page). You describe a small tool in a chat prompt;
    the model fires *records* that say what the tool keeps, what is on each page and what each part
    does; a native viewer and a web exporter run them.
-2. **The demoscene machine** (the second half, where the project started). The model writes RISC-V
+2. **The demoscene machine** (the second part, where the project started). The model writes RISC-V
    machine code into a running machine, boots it and draws an intro.
 
-This is an experiment, not a product. Each half says what works and what does not.
+3. **The assembly machine** (the last part). The same demo, written as assembly: one record per
+   line, with an assembler answering each line and the machine answering each routine.
+
+This is an experiment, not a product. Each part says what works and what does not.
 
 # Part one: the app builder
 
@@ -490,6 +493,100 @@ The numbers here come from eight demos per model, not from a benchmark.
 effects; the model drove it through registers, wrote pixel routines for it, and repaired crashing
 routines from the fault register. `train/demo.py`, `train/repair.py` and the non-`--bare` runner
 modes belong to that stage.
+
+# Part three: the assembly machine
+
+Part two's model fires finished 32-bit words. Here it fires **assembly lines**, and an assembler
+on the CPU turns them into words, resolves the labels and says so when a line is wrong. The
+machine is the same bare QEMU RISC-V machine, with the same boot stub.
+
+## A line
+
+One record per line, read at the middle layer, thirteen small numbers:
+
+| slot | size | holds |
+|---|---|---|
+| op | 64 | `add`, `li`, `bne` ..., or a mark: `probe`, `data n`, `code k`, `run k`, `check`, `wait n`, `end`, a label, `.word`, `.byte`, `.note` |
+| rd, rs1, rs2 | 32 each | registers |
+| number | 8 hex digits | the immediate |
+| label | 64 | labels are local to a routine and numbered from 1 |
+
+No text is produced, so only the lower 13 of the model's 24 layers ever run.
+
+## What answers
+
+- **The assembler** answers every line: ok, immediate out of range, label already defined,
+  undefined label, no section is open, routine too long, and so on. A refused line is not taken;
+  the model writes it again.
+- **The machine** answers `probe` (empty, running, crashed) and `check` after each routine is run
+  (running fine, illegal instruction, bad memory access, hang). A routine the machine refuses can
+  be written again under the same number.
+- The assembler also keeps the beat count (`wait n` holds n beats more) and the pitch table
+  (`.note` takes notes by name).
+
+## Reading its own lines
+
+After each accepted line, a few plain words follow it in the model's context: the letter it
+wrote, the note pair and its step number, or the instruction's name and number, spelled exactly as
+the request spells them. Without this the model learned the fixed structure and copied nothing
+from the request: 0 of 6 messages and 0 of 6 tunes right after 3,000 updates. With it, copying is
+something the language model already knows how to do.
+
+Two more things had to hold before whole demos came out right. Each was found by listing the
+lines that were wrong:
+- A note is written the way it is spelled, name and octave each in a slot of its own. As one
+  number in hex it had to be computed, not copied.
+- A `wait` gives the scene before it its beats. As a running total it had to be added up.
+
+The rule we take from this: the model copies and translates well; anything that needs arithmetic
+belongs to the assembler.
+
+## The request
+
+A demo is described in words: frame rate, sine table, watchdog, scroller, synth, a 64-letter
+message spelled letter by letter, a 32-step pattern of lead and bass notes, and two to four
+scenes, each with its beats, palette, time multiplier and a pixel formula.
+
+```
+Scene 2: 8 beats, ember, time x2: (sin(((r2 >> 6) - t*2)) - t)
+```
+
+`asm/asm_gen.py` makes such requests with a reference listing for each (about 430 lines), so
+there is a right answer to compare with.
+
+## Where it stands
+
+Checkpoint `asm/ckpt_asm7` (Qwen3.5-0.8B, about 11,000 updates over six runs), writing alone on
+demos it has not seen:
+
+- 23 of 24 whole demos are the same as the reference, line for line; the 24th has two scenes
+  wrong. The same 23 when one line is damaged on the way to the assembler.
+- One demo written onto a live machine: 499 lines in 57 seconds, none refused, "running fine"
+  after the runtime and each of four scenes, and clang's assembler builds its routines to the
+  same words.
+
+Does not work yet, or not shown:
+- **Only requests in the generator's wording.** The message must be spelled out and the pattern
+  numbered. Nobody has typed a free request at it.
+- **A scene that draws the wrong picture is not caught.** The machine sees faults and a still
+  screen, not whether the picture matches the formula. A loop that trains on the model's own
+  refused scenes (`--loop`) found only 11 such scenes in 150, the rest of the wrong ones ran.
+- Writing is slow, about 15 lines a second, since each line is followed by its words.
+
+These numbers come from 24 demos, not from a benchmark.
+
+## Try it
+
+```
+chipset/bare/build.sh
+.venv/bin/python asm/train_asm.py --ckpt asm/ckpt_asm7 --steps 3000   # train (checkpoints are not in the repository)
+.venv/bin/python asm/boot.py                # a shell: a number is a test demo, written onto a fresh machine
+.venv/bin/python asm/play.py apps/asm/NAME.s    # run a saved listing again without the model
+.venv/bin/python ui/trace_view.py apps/asm --asm   # the same shell with every line and answer shown in the browser
+.venv/bin/python asm/train_asm.py --ckpt asm/ckpt_asm7 --diag 6       # where each section first goes wrong
+```
+
+# Credits and licence
 
 ## Credits
 

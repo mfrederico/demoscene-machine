@@ -96,7 +96,7 @@ def main():
     folder = pathlib.Path(args[0] if args else "apps/asm")
     folder.mkdir(parents=True, exist_ok=True)
     opt = lambda k, d: next((sys.argv[i + 1] for i, x in enumerate(sys.argv) if x == k), d)
-    ck, headless = pathlib.Path(opt("--ckpt", str(ROOT / "asm/ckpt_asm1"))), "--headless" in sys.argv
+    ck, headless = pathlib.Path(opt("--ckpt", str(ROOT / "asm/ckpt_asm7"))), "--headless" in sys.argv
     model = None
 
     def load():
