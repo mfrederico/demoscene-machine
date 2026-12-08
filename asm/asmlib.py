@@ -30,8 +30,8 @@ Sections and directives (they take the place of the CODE / DATA / RUN lines of t
                      time and the new lines take the place of the old ones.
     wait n           hold until beat n
     .word v          a data word            .byte c    one character (packed four to a word)
-    .note lead, bass one step of the tune: two MIDI note numbers, 0 = rest (the assembler holds
-                     the pitch table)
+    .note lead, bass one step of the tune: two notes, - = rest (the assembler holds the pitch
+                     table). Each is spelled over two slots, name and octave (note_rec)
     end
 
 listing() prints the records as GNU assembler source, and gas() has clang's assembler build that
@@ -95,6 +95,22 @@ def note_name(midi):
     return f"{NOTE_NAMES[midi % 12]}{midi // 12 - 1}" if midi else "-"
 
 
+def note_rec(lead, bass):
+    """One step of the tune as a record. A note is written the way it is spelled, each part in a
+    slot of its own: the lead's name in rd (0 = rest, 1 = C ... 12 = B) and its octave in rs1,
+    the bass's name in rs2 and its octave in the number."""
+    name = lambda m: m % 12 + 1 if m else 0
+    octave = lambda m: m // 12 - 1 if m else 0
+    return rec(".note", name(lead), octave(lead), name(bass), imm=octave(bass))
+
+
+def notes_of(r):
+    """-> (lead, bass) MIDI numbers of a .note record, or None when it does not spell two notes."""
+    midi = lambda name, octave: (12 * (octave + 1) + name - 1 if name else 0) if name <= 12 and octave <= 9 and (name or not octave) else None
+    a, b = midi(r[1], r[2]), midi(r[3], imm_of(r)) if imm_of(r) <= 9 else None
+    return None if a is None or b is None else (a, b)
+
+
 def _h(v):
     return f"-{-v:#x}" if v < 0 else f"{v:#x}"
 
@@ -111,7 +127,8 @@ def echo(r, n=0):
     if name == ".byte":
         return " " + (chr(imm) if 32 < imm < 127 else "_")
     if name == ".note":
-        return f" {note_name(imm & 255)} {note_name(imm >> 8 & 255)} {n} |"
+        l, b = notes_of(r) or (0, 0)
+        return f" {note_name(l)} {note_name(b)} {n} |"
     if name == "code":
         return f" code {imm}"
     if name in STRUCT or name == "?":
@@ -137,7 +154,8 @@ def text(r, gas=False):
     if name == ".byte":
         return f"    .byte {imm:#04x}" + ("" if gas or not 32 <= imm < 127 else f"        # '{chr(imm)}'")
     if name == ".note":
-        return f"    .note {note_name(imm & 255)}, {note_name(imm >> 8 & 255)}"
+        l, b = notes_of(r) or (0, 0)
+        return f"    .note {note_name(l)}, {note_name(b)}" if notes_of(r) else "    .note ?"
     if name in R_OPS:
         return f"    {name} {rd}, {rs1}, {rs2}"
     if name in I_OPS:
@@ -214,7 +232,7 @@ class Asm:
         if name in (".byte", ".note"):
             if cur.kind != "data":
                 return NO_SECTION
-            return OK if (imm < 256 if name == ".byte" else imm < 0x8000 and imm & 0x80 == 0) else IMM
+            return OK if (imm < 256 if name == ".byte" else notes_of(r) is not None) else IMM
         if name == ".word":
             return OK
         if cur.kind != "code":
@@ -288,7 +306,7 @@ class Asm:
                     self._flush()
             elif cur.kind == "data":
                 self._flush()
-                self._data(pitch(imm & 255) | pitch(imm >> 8 & 255) << 16 if name == ".note" else imm)
+                self._data(pitch(notes_of(r)[0]) | pitch(notes_of(r)[1]) << 16 if name == ".note" else imm)
             cur.recs.append(r)
             cur.size += self._size(name) if cur.kind == "code" else 0
             return OK
@@ -417,7 +435,7 @@ def parse(src):
                 labels.clear()
             out.append(rec(op, imm=num(s[1])))
         elif op == ".note":
-            out.append(rec(op, imm=note(s[1]) | note(s[2]) << 8))
+            out.append(note_rec(note(s[1]), note(s[2])))
         elif op in R_OPS:
             out.append(rec(op, s[1], s[2], s[3]))
         elif op in I_OPS or op in SH_OPS:
