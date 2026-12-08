@@ -245,7 +245,7 @@ def request(sp):
            f"Runtime: {sp['fps']} frames a second, {sp['sine']} sine table, watchdog {sp['watchdog']} s.",
            f"Scroller: {sp['scroll_at']}, {sp['ink']}, {onoff(sp['scroll_fast'], 'fast', 'slow')}. Message: {' '.join('_' if c == ' ' else c for c in sp['message'])}",
            f"Synth: {onoff(sp['tempo_fast'], 'fast', 'slow')} tempo, {onoff(sp['lead_loud'], 'loud', 'soft')} lead, {onoff(sp['bass_loud'], 'loud', 'soft')} bass.",
-           "Pattern, lead and bass each step: " + " |".join(f" {A.note_name(l)} {A.note_name(b)}" for l, b in sp["tune"]).strip() + " |"]
+           "Pattern, each step lead, bass and its number: " + " |".join(f" {A.note_name(l)} {A.note_name(b)} {i}" for i, (l, b) in enumerate(sp["tune"], 1)).strip() + " |"]
     for k, sc in enumerate(sp["scenes"], 1):
         pal = sc["palette"] + (f" {sc['p1']}/{sc['p2']}" if sc["palette"] == "rainbow" else "")
         out.append(f"Scene {k}: {sc['beats']} beats, {pal}, time x{1 << sc['speed']}: {sc['formula']}")

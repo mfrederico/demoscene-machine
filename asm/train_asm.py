@@ -110,9 +110,9 @@ class Data:
         (self.nl,) = tok("\n", add_special_tokens=False)["input_ids"]
         self.echoes = {}
 
-    def echo(self, r):
-        """The tokens an accepted line is read back as (asmlib.echo)."""
-        t = A.echo(r)
+    def echo(self, r, n=0):
+        """The tokens an accepted line is read back as (asmlib.echo); n = its number in its section."""
+        t = A.echo(r, n)
         if t not in self.echoes:
             self.echoes[t] = self.tok(t, add_special_tokens=False)["input_ids"] if t else []
         return self.echoes[t]
@@ -149,7 +149,7 @@ class Data:
             prev = feat(reply, asm.at(), r)
             mid.append((len(ids) - 1, prev))
             if reply == A.OK or reply >= A.STATE0:
-                ids.extend(self.echo(r))
+                ids.extend(self.echo(r, asm.at()[1]))
 
         for k, r in enumerate(recs):
             if k in bugs:
@@ -205,7 +205,7 @@ def generate(dec, emb, heads, hook, data, req, device, asm, max_pos=900, fault=N
         if on_line:
             on_line(sent, reply)
         st["n"] += ok
-        st["echo"] = data.echo(sent) if ok else []
+        st["echo"] = data.echo(sent, asm.at()[1]) if ok else []
         st["bad"] = 0 if ok else st["bad"] + 1
         st["stop"] = st["bad"] >= 4 or (ok and until is not None and A.OPS[sent[0]] == until)   # the assembler gives up on a model that keeps sending the same wrong line
         st["prev"] = feat(reply, asm.at(), sent)
@@ -217,7 +217,7 @@ def generate(dec, emb, heads, hook, data, req, device, asm, max_pos=900, fault=N
         inp.append((len(ids) - 1, st["prev"]))
         st["prev"] = feat(asm.add(r), asm.at(), r)
         mid.append((len(ids) - 1, st["prev"]))
-        ids.extend(data.echo(r))
+        ids.extend(data.echo(r, asm.at()[1]))
     e = emb(torch.tensor([ids], device=device))
     if inp:
         e = e.clone()
@@ -287,6 +287,13 @@ def main():
     emb, dec, data = model.get_input_embeddings(), base.get_decoder(), Data(tok)
     shallow = Shallow(model)
     shallow.__enter__()                                    # lines have no words: nothing above the head is ever run
+    for m in list(shallow.full)[shallow.keep:]:            # so the layers above it, and the eyes, need not be on the card
+        m.to("cpu")
+    for name, m in base.named_modules():
+        if name.endswith(("visual", "vision_tower")) and name.count(".") <= 2:
+            print(f"off the card: {name}", flush=True)
+            m.to("cpu")
+    torch.cuda.empty_cache()
 
     @torch.no_grad()
     def evaluate(tag, n=args.eval_n):

@@ -99,17 +99,19 @@ def _h(v):
     return f"-{-v:#x}" if v < 0 else f"{v:#x}"
 
 
-def echo(r):
+def echo(r, n=0):
     """What an accepted line is read back as: a few words of plain text that follow the line in the
     model's context, so that it sees what it has written the way it sees the request. Letters and
     notes are spelled as the request spells them; an instruction is its name and its number.
+    A note carries its step number n, as in the request: the same pair of notes comes many times
+    in a tune, and the number says which one this was.
     Tables of words and section marks other than `code` are not read back."""
     name = OPS[r[0]] if r[0] < len(OPS) else "?"
     imm = imm_of(r)
     if name == ".byte":
         return " " + (chr(imm) if 32 < imm < 127 else "_")
     if name == ".note":
-        return f" {note_name(imm & 255)} {note_name(imm >> 8 & 255)} |"
+        return f" {note_name(imm & 255)} {note_name(imm >> 8 & 255)} {n} |"
     if name == "code":
         return f" code {imm}"
     if name in STRUCT or name == "?":
