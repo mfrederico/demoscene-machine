@@ -515,6 +515,15 @@ def diag(n, dec, emb, heads, hook, data, device, show=6):
               + "slot wrong in the first wrong line: " + ", ".join(f"{t} {v}" for t, v in zip(("op", "rd", "rs1", "rs2", "imm", "label"), d["slot"])))
         for e in d["ex"][:show]:
             print("    " + e)
+    for q in range(n):                                     # and whole demos: every line that differs
+        req, recs, state = gen.example(9_000_000 + q)
+        asm = A.Asm(gen.EmuPort(state))
+        generate(dec, emb, heads, hook, data, req, device, asm, max_pos=len(recs) + 40)
+        part = gen.parts(recs)
+        bad = [k for k, (a, b) in enumerate(zip(asm.taken, recs)) if a != b]
+        print(f"demo {q}: {len(asm.taken)} lines written, {len(recs)} wanted, {len(bad)} differ" + ("" if asm.ended else ", not ended"))
+        for k in bad[:show]:
+            print(f"    line {k + 1} ({part[k]}): wanted `{A.text(recs[k]).strip()}`, wrote `{A.text(asm.taken[k]).strip()}`")
 
 
 def sections(recs):

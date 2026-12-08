@@ -28,7 +28,7 @@ Sections and directives (they take the place of the CODE / DATA / RUN lines of t
                      (hang also covers a picture in which nothing moves). After any answer but
                      "running fine" the routine may be written again: `code k` is accepted a second
                      time and the new lines take the place of the old ones.
-    wait n           hold until beat n
+    wait n           hold n beats more (the assembler keeps the count: a scene is given its beats by the wait after it)
     .word v          a data word            .byte c    one character (packed four to a word)
     .note lead, bass one step of the tune: two notes, - = rest (the assembler holds the pitch
                      table). Each is spelled over two slots, name and octave (note_rec)
@@ -201,6 +201,7 @@ class Asm:
         self.port, self.state = port, state
         self.sections, self.cur, self.routines = [], None, {}
         self.rejected, self.ended, self.taken = 0, False, []      # taken: every line accepted, in order
+        self.beat = 0                                              # where the waits have got to
         self.last_run, self.failed, self.retries = None, set(), 0  # failed: routines the machine said were not running fine
 
     def at(self):
@@ -270,8 +271,9 @@ class Asm:
             if reply != CHECK0 and self.last_run is not None:
                 self.failed.add(self.last_run)
         elif name == "wait":
+            self.beat += imm
             if self.port:
-                self.port.wait(imm)
+                self.port.wait(self.beat)
         elif name in ("data", "code"):
             self._flush()
             self.cur = Section(name, imm)

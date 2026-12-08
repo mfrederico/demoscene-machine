@@ -262,11 +262,11 @@ def source(sp, state=A.EMPTY):
     if state != A.RUNNING:
         out += ["data 20"] + [f".word {w:#010x}" for w in bg.font()]
     out += ["data 22"] + [f".byte {ord(c)}" for c in sp["message"].ljust(bg.MSG_LEN)]
-    beat = 0
+    beats = 0                                              # each wait gives the scene before it its beats
     for k, sc in enumerate(sp["scenes"], 1):
-        out += [f"wait {beat}", f"code {k}"] + scene(sc) + [f"run {k}", "check"]
-        beat += sc["beats"]
-    return "\n".join(out + [f"wait {beat}", "end"])
+        out += [f"wait {beats}", f"code {k}"] + scene(sc) + [f"run {k}", "check"]
+        beats = sc["beats"]
+    return "\n".join(out + [f"wait {beats}", "end"])
 
 
 def example(seed, state=None):
