@@ -10,13 +10,30 @@ Three things are built on that:
    does; a native viewer and a web exporter run them.
 2. **The demoscene machine** (the second part, where the project started). The model writes RISC-V
    machine code into a running machine, boots it and draws an intro.
-
 3. **The assembly machine** (the last part). The same demo, written as assembly: one record per
    line, with an assembler answering each line and the machine answering each routine.
+
+They are three ways of leaving the model at the middle layer, each with a different kind of
+answer coming back:
+
+| Part | What leaves the middle layer | What answers | Layers run |
+|---|---|---|---|
+| App builder | a record per component, field or wire; words only for names | a checker for pages and wiring, then a linter | 13 of 24 where there are no words, all 24 where there are |
+| Demoscene machine | a 32-bit machine word per instruction | the machine: empty, running, crashed | all, through llama.cpp |
+| Assembly machine | an assembly line per record, no words at all | an assembler per line, the machine per routine | 13 of 24, always |
 
 This is an experiment, not a product. Each part says what works and what does not.
 
 # Part one: the app builder
+
+![A repair-jobs tool written by the app builder](docs/app.png)
+
+*Two lines typed at the chat shell made this: `page1: track repair jobs: customer, device, price,
+done, notes` (26 records in 51 positions, 9 seconds) and `/wire page1: if I click on a record in
+the list it loads it for edit` (2 wires). The model chose the number field for the price, the
+checkbox for done and the "Total price" tile. Shown is the exported web app (`/export`, Tailwind
+theme) after three rows were added through its form and the second was clicked. The button still
+says "Add repair job" while a row is being edited.*
 
 ## The model and its layers
 
