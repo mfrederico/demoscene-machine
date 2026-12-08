@@ -195,8 +195,9 @@ the way the viewer runs them and reports what would do nothing, one finding per 
 row can be picked, a search box with no list to narrow, a form nothing saves. The chat runs it after
 every page and every wiring, and the trace page shows it under the final pass.
 
-The trained adapters are not in this repository or published yet; the chat shell expects them in
-`ui/ckpt_chat2` (pages), `ui/ckpt_model2` (data model) and `ui/ckpt_ctl8` (controller).
+The trained adapters are not in this repository. Download them from
+https://huggingface.co/mfrederico/demoscene-app-small; the chat shell expects its `page/` folder as
+`ui/ckpt_chat2`, `data-model/` as `ui/ckpt_model2` and `controller/` as `ui/ckpt_ctl8`.
 
 ## How it is trained
 
@@ -303,6 +304,8 @@ packets, `-ngl 0` with `CUDA_VISIBLE_DEVICES=` runs on the CPU.
 The model files are not in this repository. Download them from
 https://huggingface.co/mfrederico/bincode-bare-small into `models/` (the GGUF) and
 `models/bincode-bare-small/` (`head.bin`, `head.json`, `read.bin`, `prompt.txt`); see `docs/MODEL_CARD.md`.
+The newer model, with sound and the scroller, is `bincode-bare-scroll-Q8_0.gguf` in the same
+place; give its `scroll/` folder as `--head` and use `--max-new 9500`.
 ("bincode" was the working name of the project, and is still the name of the runner and the model.)
 
 ## What "from the middle layer" means
@@ -483,7 +486,8 @@ Does not work yet:
 - **No reliable ending.** The model rarely emits END; the runner stops at `--max-new`.
 - **One faulting scene stops the demo**, music included. The denoiser above is not wired in, and
   the model has not been trained to repair on the bare machine.
-- The published model on Hugging Face is the earlier silent one.
+- Both models are on Hugging Face: `bincode-bare-scroll` (this one) and the earlier silent
+  `bincode-bare-small`, in the same repository.
 
 The numbers here come from eight demos per model, not from a benchmark.
 
@@ -579,7 +583,8 @@ These numbers come from 24 demos, not from a benchmark.
 
 ```
 chipset/bare/build.sh
-.venv/bin/python asm/train_asm.py --ckpt asm/ckpt_asm7 --steps 3000   # train (checkpoints are not in the repository)
+# the checkpoint: https://huggingface.co/mfrederico/demoscene-asm-small into asm/ckpt_asm7/
+.venv/bin/python asm/train_asm.py --ckpt asm/ckpt_mine --steps 3000   # or train your own
 .venv/bin/python asm/boot.py                # a shell: a number is a test demo, written onto a fresh machine
 .venv/bin/python asm/play.py apps/asm/NAME.s    # run a saved listing again without the model
 .venv/bin/python ui/trace_view.py apps/asm --asm   # the same shell with every line and answer shown in the browser
